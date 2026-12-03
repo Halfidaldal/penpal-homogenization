@@ -1,43 +1,65 @@
 # Data
 
-The condition folders and `raw/` hold the stories. `processed/` is temporary: only what the current main results of each RQ need, extracted from the UCloud VM backup by `scripts/temp_extract_main_data.py` (no model is run). It will be replaced by scripts that recompute these tables from the stories. Not tracked by git (participants' stories are behind it).
+The ground truth of the homogenization study: the stories, and every metric computed from them by the pipeline run on two B200 GPUs on 3 Dec 2026 (`scripts/b200.sh`, scripts 01–07, logs in `logs/`). Not tracked by git: it holds participants' stories. Results from the earlier VM runs are in `analysis/vm_reference/`, not here.
 
-## human-human/, human-ai/, ai-ai/, ai-ai-cross/
-The natural conditions of RQ1, in the `penpal-*` layout:
-- `raw/`: HH and HA: `finished_stories_raw.csv`, every complete story in Firestore (`sessions_TEXT`, `story_data_TEXT`), downloaded 2 Dec 2026. AA-cross: `simulated_stories.csv`. AA has no raw file; its simulated stories exist only from `interim/` on.
-- `interim/`: the cleaned stories (`scripts/clean_dataset.py`, copied from `penpal-emnlp`): 44 HH, 101 HA, 80 AA, 101 AA-cross. The first-round stories keep their original cleaned rows from `penpal-emnlp`, because the cleaning's GPT-4o-mini spell correction is not deterministic and every existing score was computed on that text. Added from the 2 Dec run: the new collection round, 8 HH stories (7 Oct to 13 Nov 2026) and 1 HA story (19 Oct 2026, gpt-4o). Left out: HH `X2iRgHKaWAgwzt9mfDzD` (2 Feb 2026), which the original cleaning excluded and the current one keeps; its ten exchanges took 76 seconds. The QC files are from the 2 Dec run.
-- `processed/novelty_scores.csv`: the first-round stories with novelty scores, as read by the VM (`/work/12420199/v2/penpal-emnlp-acl`); identical to `penpal-emnlp`. The new stories are not in it yet.
+In R: `source(here::here("R/data.R"))`, then `read_data("stories")` or `read_emb("qzhou_window", window_id %in% ids)`.
 
-## raw/
-- `simulations/sim_v2_turns.csv`: the 12 Oct simulation (one model alone, two copies).
-- `simulations/growing_transplant_turns.csv`: the growing transplant, 16 Oct and 3 Nov runs (HHT, HAT, gpt-4o controls), from `penpal-coling`.
-- `simulations/growing_transplant_turns_batch2.csv`: the transplant of the remaining stories (`scripts/simulate_transplant.py`, 2 Dec 2026): HHT for the 8 new HH stories (gpt-4.1, Llama-3.3-70B, Qwen-2.5-72B; Claude Sonnet 4.5 is retired), HAT for the 19 human-opened HA stories the 16 Oct run did not sample and the 1 new one.
+## Stories (input)
+
+| Folder | Contents |
+|---|---|
+| `human-human/`, `human-ai/` | `raw/finished_stories_raw.csv`: every complete story in Firestore (`sessions_TEXT`, `story_data_TEXT`), downloaded 2 Dec 2026. `interim/`: the cleaned stories (`scripts/clean_dataset.py`) and the text-quality QC files. |
+| `ai-ai/`, `ai-ai-cross/` | `interim/`: the cleaned AA stories from `penpal-emnlp`; AA-cross also `raw/simulated_stories.csv`. AA has no raw file. |
+| `raw/simulations/` | `sim_v2_turns.csv`: the 12 Oct simulation (one model alone, two copies). `growing_transplant_turns.csv`: the transplant of 16 Oct and 3 Nov. `growing_transplant_turns_batch2.csv`: the transplant of 2–3 Dec (`scripts/simulate_transplant.py`). |
+
+The cleaned human stories keep their original cleaned text for the first collection round, because the cleaning's spell correction is not deterministic. From the 2 Dec cleaning come the new round's 8 HH stories (7 Oct to 13 Nov 2026) and 1 HA story (19 Oct 2026). Left out: HH `X2iRgHKaWAgwzt9mfDzD` (2 Feb 2026), which the original cleaning excluded; its ten exchanges took 76 seconds.
+
+## Conditions
+
+| `cond` | Stories | What they are |
+|---|---|---|
+| `HH` | 44 | two humans |
+| `HA` | 60 | human and model, opened by the human |
+| `AH` | 41 | human and model, opened by the model (gpt-4o 8, Llama 10, Qwen 11, Sonnet 4.5 12) |
+| `AA-same` | 80 | two copies of one model (gpt-4.1, Sonnet 4.5, Llama-3.3-70B, Qwen-2.5-72B), 20 each |
+| `AA-cross` | 101 | simulated pairs; `pairing` self (26) or cross (75) |
+| `sim-solo`, `sim-control` | 96 each | 12 Oct: one model alone, two copies |
+| `gt-hh` (arm HHT) | 879 | HH openings continued by a model, cuts k = 1–8, 10, 14; batch 2 (8 new stories) without Claude |
+| `gt-ha` (arm HAT) | 711 | human-opened HA stories continued by their own model, k = 1–10, 13, 14 |
+| `gt-ah` (arm AHT) | 174 | AI-opened HA stories continued by their own model, k = 2, 4, 6, 8, 10, 14; the 12 Sonnet-written ones are left out (Sonnet 4.5 is retired) |
+| `gt-control` | 10 | gpt-4o alone, no human text (the HAT and AHT AI baseline with AA-same) |
+
+Simulated stories with fewer than 15 non-empty contributions are dropped.
+
+## interim/
+
+- `units/`: the text units every metric is computed on (`scripts/01_build_units.py`): `contributions` (one row per contribution, in true order), `story_texts` (full stories of the RQ1–2 conditions, with contribution spans and masked text), `windows` (with text and masked text), `openings` (the human opening of each transplant source and cut).
+- `gemma_cross_story/`: per-token surprisal (bits) of every cross-story target alone and after each context, with each token's class and contribution, so the gains can be aggregated differently without rescoring.
 
 ## processed/
-In R: `source(here::here("R/data.R"))`, then `read_data("stories")` or `read_emb("qzhou_window", window_id %in% ids)`.
 
 Keys: `story_id`; `story_id` + `contribution`; `window_id` (`wtype|pool|kind|story_id`); `opening_id` (`arm|src|j`).
 
 | Table | One row per | RQ |
 |---|---|---|
-| `stories` | story: condition (HH, HA, AA-same, AA-cross, sim-solo, sim-control, gt-hh, gt-ha, gt-control), group, cut k, model, pairing (AA-cross: self / cross), source story, length, human words | all |
-| `xstory_pairs_natural` | (target, context) pair, Gemma-4-31B cross-story gain; `measure` content / texture / plain_fw; `gain` in bits, `share` of the target's surprisal | 1, 2 |
-| `windows` | RQ3 window, `wtype` w1 (model turns 1–5 after the opening) or late (contributions 16–20); `kind` transplant / original / k0pos (AI baseline); k, j, h, model | 3 |
-| `openings` | human opening of the transplant | 3 |
-| `xstory_pairs_transplant` | (target, context) pair for the RQ3 windows, with the source opening of target and context | 3 |
-| `phi_windows` | RQ3 window: φ given its own opening (`phi`) and another source's (`phi_mis`) | 3 |
-| `wording_turns` | transplant model turn or HH / HA turn: Gemma surprisal, base and instruction-tuned; wording score = `s_gemma_base - s_gemma_it` | 3 |
-| `rq4_turns` | model turn after a human opening (HAT odd cuts): `lag`, and excess over AA-same turns at the same position: `nov_x` (novelty), `cont` (content position), `own` (own-source advantage), `w` (wording score) | 4 |
-| `phi_turns` | model turn: φ given the human turns before the cut, by `lag` | 4 |
+| `stories` | story: `cond`, `arm`, cut `k`, `story_model`, `pairing`, `source_story`, length, human words | all |
+| `windows` | window. `wtype`: `pos` (RQ1, contributions 1–5, 6–10, 11–15, 16–20 of every natural story; `kind` = condition), `w1` (RQ3, model turns 1–5 after the opening, at cuts that end on a human turn), `late` (RQ3, contributions 16–20). `kind`: transplant, original, k0pos (AI baseline). `j` = last human contribution, `h` = human contributions | 1, 3 |
+| `openings` | transplant opening | 3 |
+| `xstory_pairs_natural` | (target, context) pair of whole stories within a pool (HH, HA, AH, HA+AH, AA-same, AA-cross, AAx-self, AAx-cross, sim-solo, sim-control); `measure` content, plain_fw or texture; `gain` in bits, `share` of the target's surprisal | 1, 2 |
+| `xstory_contrib_natural` | the same pairs, per contribution of the target (where in the story) | 1 |
+| `xstory_pairs_transplant` | (target, context) pair of RQ3 windows within a pool and kind; `source_target`, `source_context` = the human opening | 3 |
+| `phi_windows` | transplant or original window: `phi` given its own opening, `phi_mis` given another source's | 3 |
+| `phi_turns` | model turn of a transplant story: `phi` given the human turns up to the cut, by `lag` | 4 |
+| `novelty_turns` | contribution: `novelty = s_m0 - s_bos` (Gemma-4-31B); `s_m1`–`s_m3` for transience and resonance | 4 |
+| `wording_turns` | contribution: `wording = s_base - s_it` (Gemma-4-12B base against -it) | 3, 4 |
 
-Embeddings (`embeddings/`, key column(s) then `e0001 …`):
+Embeddings (`processed/embeddings/`, key column(s), then `e0001 …`):
 
 | Table | Rows | RQ |
 |---|---|---|
-| `qzhou_story` | natural and 12 Oct simulated story, full text (3584 dims) | 1, 2 |
-| `cisr_story` | the same stories (768 dims) | 1, 2 |
-| `qzhou_window`, `cisr_window` | RQ3 window | 3 |
-| `cisr_opening` | RQ3 opening | 3 |
-| `qzhou_contrib` | model turns at lags 1, 2, 3, 4, 6, 8, 10, and every HH, HA and AA-same contribution | 4 (MMD) |
+| `qzhou_story` | full story of every RQ1–2 condition (518), 3584 dims | 1, 2 |
+| `qzhou_window` | every window (7,165) | 1, 3 |
+| `qzhou_contrib` | every contribution (45,548) | 4 |
+| `cisr_story`, `cisr_window`, `cisr_opening` | RQ1–2 stories, RQ3 windows (5,962), openings (974); 768 dims | 1–3 |
 
-Not included, because the backup lacks it: QZhou embeddings of the fixed-position windows for "where in a story the sameness sits" (RQ1). They were computed on the VM without saving.
+How each metric is computed: the docstrings of `scripts/0*.py` and `src/homog/`.

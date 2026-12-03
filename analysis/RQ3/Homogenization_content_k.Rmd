@@ -1,0 +1,4 @@
+```{r}
+install.packages("pacman")
+pacman::p_load(tidyverse, readr, here, lme4, gridExtra, ggpubr, emmeans, rstatix, ggsci, pROC, data.table)
+```

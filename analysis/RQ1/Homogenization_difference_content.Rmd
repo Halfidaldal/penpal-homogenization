@@ -2,7 +2,7 @@
 
 ```{r}
 install.packages("pacman")
-pacman::p_load(tidyverse, readr, here, lme4, gridExtra, ggpubr, emmeans, rstatix, ggsci, pROC, data.table)
+pacman::p_load(tidyverse, readr, here, lme4, gridExtra, ggpubr, emmeans, rstatix, ggsci, pROC, data.table, ggplot2)
 ```
 
 ```{r}
@@ -109,8 +109,8 @@ vendi_perm_summary
 
 ```{r, gemma}
 gemma_content <- gemma |>
-  filter(measure == "content", pool %in% c("HH", "HA", "AA-same", "AA-cross")) %>%
-  mutate(pool = factor(pool, levels = c("HH", "HA", "AA-same", "AA-cross")))
+  filter(measure == "content", pool %in% c("HH", "HA", "AH", "AA-same", "AA-cross")) %>%
+  mutate(pool = factor(pool, levels = c("HH", "HA", "AH", "AA-same", "AA-cross")))
 
 m_gain  <- lmer(gain ~ pool + (1 | story_id) + (1 | ctx_story), data = gemma_content)
 m_adj   <- lmer(gain ~ pool + s_bos + (1 | story_id) + (1 | ctx_story), data = gemma_content)
@@ -123,11 +123,9 @@ summary(m_share)
 ```
 
 ```{r, plot-gemma}
-library(ggplot2)
-
 # Ensure pool is a factor with the correct order
 gemma_content <- gemma_content %>%
-  mutate(pool = factor(pool, levels = c("HH", "HA", "AA-same", "AA-cross")))
+  mutate(pool = factor(pool, levels = c("HH", "HA", "AH", "AA-same", "AA-cross")))
 
 # Create the plot
 p1 <- ggplot(gemma_content, aes(x = pool, y = share, color = pool)) +

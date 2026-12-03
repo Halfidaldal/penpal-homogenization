@@ -8,3 +8,5 @@ data/*
 !data/README.md
 .env
 logs/
+# old VM story tables hold participants' text
+analysis/vm_reference/*.csv
