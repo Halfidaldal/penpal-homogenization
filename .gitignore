@@ -1,0 +1,10 @@
+.DS_Store
+.Rhistory
+.Rproj.user/
+*_cache/
+*_files/
+# data: participants' stories; rebuilt by scripts/temp_extract_main_data.py
+data/*
+!data/README.md
+.env
+logs/

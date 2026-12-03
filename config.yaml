@@ -1,0 +1,42 @@
+# Cleaning settings, from penpal-emnlp/config.yaml (only what scripts/clean_dataset.py reads).
+# Run once per condition, setting active_experiment.
+active_experiment: "human-human"
+
+experiments:
+  human-ai:
+    raw_dir: "data/human-ai/raw"
+    interim_dir: "data/human-ai/interim"
+    processed_dir: "data/human-ai/processed"
+    firestore:
+      collection_name: "story_data_TEXT"
+      min_interactions: 9
+      schema: "flat"
+    cleaning:
+      max_turns: 10
+
+  human-human:
+    raw_dir: "data/human-human/raw"
+    interim_dir: "data/human-human/interim"
+    processed_dir: "data/human-human/processed"
+    firestore:
+      collection_name: "sessions_TEXT"
+      min_interactions: 7
+      schema: "nested"
+    cleaning:
+      max_turns: 11
+
+shared:
+  cleaning:
+    text_quality_qc:
+      story_exclusion_min_flagged_rows: 2
+      exclude_if_first_human_flagged: true
+      min_substantive_chars: 3
+      min_alpha_ratio: 0.45
+      max_symbol_ratio: 0.35
+      max_keyboard_pattern_ratio: 0.12
+      min_word_vowel_ratio: 0.35
+      long_token_chars: 24
+      min_word_count_for_vowel_check: 3
+    simulated: false
+  analysis:
+    random_seed: 42

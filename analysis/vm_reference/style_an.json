@@ -1,0 +1,623 @@
+{
+ "content-independence test (similarity above the baseline of different source and model)": {
+  "qzhou": {
+   "same source, different model": 0.151,
+   "same model, different source": 0.0108,
+   "baseline similarity": 0.6309
+  },
+  "sd": {
+   "same source, different model": 0.0106,
+   "same model, different source": 0.0269,
+   "baseline similarity": 0.873
+  },
+  "cisr": {
+   "same source, different model": 0.0285,
+   "same model, different source": 0.13,
+   "baseline similarity": 0.6255
+  }
+ },
+ "RQ1/2 sd vendi n20": {
+  "AA-cross": [
+   1.354,
+   1.279,
+   1.448
+  ],
+  "AA-same": [
+   1.455,
+   1.373,
+   1.534
+  ],
+  "HA": [
+   1.607,
+   1.443,
+   1.815
+  ],
+  "HH": [
+   1.463,
+   1.401,
+   1.525
+  ],
+  "sim-control": [
+   1.496,
+   1.409,
+   1.586
+  ],
+  "sim-solo": [
+   1.446,
+   1.371,
+   1.521
+  ],
+  "AAx-self": [
+   1.487,
+   1.425,
+   1.53
+  ],
+  "AAx-cross": [
+   1.3,
+   1.25,
+   1.353
+  ]
+ },
+ "RQ1/2 sd perm (diff in mean similarity, p)": {
+  "AA-same vs HH": [
+   -0.0079,
+   0.5112977404519096
+  ],
+  "AA-same vs HA": [
+   0.0148,
+   0.15236952609478105
+  ],
+  "HA vs HH": [
+   -0.0228,
+   0.08178364327134573
+  ],
+  "AAx-self vs AAx-cross": [
+   -0.0362,
+   0.0001999600079984003
+  ],
+  "AA-same vs AA-cross": [
+   -0.0201,
+   0.0003999200159968006
+  ],
+  "sim-solo vs sim-control": [
+   0.0091,
+   0.08818236352729454
+  ]
+ },
+ "RQ1/2 cisr vendi n20": {
+  "AA-cross": [
+   1.95,
+   1.721,
+   2.184
+  ],
+  "AA-same": [
+   2.404,
+   2.146,
+   2.629
+  ],
+  "HA": [
+   2.451,
+   2.084,
+   2.844
+  ],
+  "HH": [
+   2.311,
+   2.114,
+   2.527
+  ],
+  "sim-control": [
+   2.364,
+   2.139,
+   2.576
+  ],
+  "sim-solo": [
+   2.392,
+   2.132,
+   2.629
+  ],
+  "AAx-self": [
+   2.462,
+   2.329,
+   2.564
+  ],
+  "AAx-cross": [
+   1.768,
+   1.602,
+   1.939
+  ]
+ },
+ "RQ1/2 cisr perm (diff in mean similarity, p)": {
+  "AA-same vs HH": [
+   -0.0788,
+   0.04299140171965607
+  ],
+  "AA-same vs HA": [
+   -0.0542,
+   0.025994801039792043
+  ],
+  "HA vs HH": [
+   -0.0246,
+   0.41551689662067587
+  ],
+  "AAx-self vs AAx-cross": [
+   -0.1657,
+   0.0001999600079984003
+  ],
+  "AA-same vs AA-cross": [
+   -0.0978,
+   0.0001999600079984003
+  ],
+  "sim-solo vs sim-control": [
+   -0.0014,
+   0.943011397720456
+  ]
+ },
+ "RQ3 sd recut windows (model turns 2-6 after the cut)": {
+  "HHT": {
+   "h0": [
+    1.967,
+    1.796,
+    2.121
+   ],
+   "h1": {
+    "transplant": [
+     1.923,
+     1.778,
+     2.054
+    ],
+    "original": [
+     2.095,
+     1.93,
+     2.261
+    ],
+    "gap_closed": -0.34,
+    "p_vs_original": 0.31984007996002
+   },
+   "h2": {
+    "transplant": [
+     1.883,
+     1.722,
+     2.047
+    ],
+    "original": [
+     2.176,
+     1.998,
+     2.341
+    ],
+    "gap_closed": -0.4,
+    "p_vs_original": 0.06496751624187906
+   },
+   "h3": {
+    "transplant": [
+     1.98,
+     1.816,
+     2.15
+    ],
+    "original": [
+     2.171,
+     1.982,
+     2.352
+    ],
+    "gap_closed": 0.06,
+    "p_vs_original": 0.4612693653173413
+   },
+   "h4": {
+    "transplant": [
+     1.963,
+     1.727,
+     2.222
+    ],
+    "original": [
+     2.072,
+     1.912,
+     2.226
+    ],
+    "gap_closed": -0.04,
+    "p_vs_original": 0.8825587206396801
+   },
+   "h6": {
+    "transplant": [
+     2.043,
+     1.849,
+     2.242
+    ],
+    "original": [
+     2.065,
+     1.919,
+     2.197
+    ],
+    "gap_closed": 0.78,
+    "p_vs_original": 0.6021989005497251
+   },
+   "h8": {
+    "transplant": [
+     2.034,
+     1.808,
+     2.265
+    ],
+    "original": [
+     2.284,
+     2.117,
+     2.451
+    ],
+    "gap_closed": 0.21,
+    "p_vs_original": 0.16541729135432284
+   },
+   "h10": {
+    "transplant": [
+     2.004,
+     1.819,
+     2.19
+    ],
+    "original": [
+     2.211,
+     2.066,
+     2.364
+    ],
+    "gap_closed": 0.15,
+    "p_vs_original": 0.18240879560219891
+   },
+   "h14": {
+    "transplant": [
+     1.922,
+     1.744,
+     2.112
+    ],
+    "original": [
+     2.032,
+     1.896,
+     2.166
+    ],
+    "gap_closed": -0.69,
+    "p_vs_original": 0.7331334332833583
+   }
+  },
+  "HAT": {
+   "h0": [
+    1.955,
+    1.787,
+    2.117
+   ],
+   "h1": {
+    "transplant": [
+     1.857,
+     1.664,
+     2.051
+    ],
+    "original": [
+     2.314,
+     2.125,
+     2.489
+    ],
+    "gap_closed": -0.27,
+    "p_vs_original": 0.0004997501249375312
+   },
+   "h2": {
+    "transplant": [
+     1.918,
+     1.738,
+     2.087
+    ],
+    "original": [
+     2.372,
+     2.193,
+     2.539
+    ],
+    "gap_closed": -0.09,
+    "p_vs_original": 0.0009995002498750624
+   },
+   "h3": {
+    "transplant": [
+     1.876,
+     1.714,
+     2.021
+    ],
+    "original": [
+     2.386,
+     2.199,
+     2.572
+    ],
+    "gap_closed": -0.18,
+    "p_vs_original": 0.0004997501249375312
+   },
+   "h4": {
+    "transplant": [
+     2.002,
+     1.837,
+     2.151
+    ],
+    "original": [
+     2.369,
+     2.193,
+     2.539
+    ],
+    "gap_closed": 0.11,
+    "p_vs_original": 0.03648175912043978
+   },
+   "h5": {
+    "transplant": [
+     2.027,
+     1.875,
+     2.178
+    ],
+    "original": [
+     2.392,
+     2.192,
+     2.583
+    ],
+    "gap_closed": 0.16,
+    "p_vs_original": 0.009495252373813094
+   },
+   "h7": {
+    "transplant": [
+     1.947,
+     1.789,
+     2.084
+    ],
+    "original": [
+     2.242,
+     2.039,
+     2.425
+    ],
+    "gap_closed": -0.03,
+    "p_vs_original": 0.09245377311344327
+   }
+  },
+  "matched HHT vs HAT distinctness [HHT, HAT, p]": {
+   "h1": [
+    "0.1311",
+    "0.1233",
+    0.028
+   ],
+   "h2": [
+    "0.1282",
+    "0.1339",
+    0.35
+   ],
+   "h3": [
+    "0.1438",
+    "0.1284",
+    0.0021
+   ],
+   "h4": [
+    "0.1433",
+    "0.1486",
+    0.47
+   ]
+  }
+ },
+ "RQ3 cisr recut windows (model turns 2-6 after the cut)": {
+  "HHT": {
+   "h0": [
+    3.163,
+    2.819,
+    3.512
+   ],
+   "h1": {
+    "transplant": [
+     3.033,
+     2.554,
+     3.478
+    ],
+    "original": [
+     3.546,
+     2.975,
+     4.132
+    ],
+    "gap_closed": -0.34,
+    "p_vs_original": 0.40379810094952523
+   },
+   "h2": {
+    "transplant": [
+     2.923,
+     2.502,
+     3.345
+    ],
+    "original": [
+     3.496,
+     3.025,
+     3.977
+    ],
+    "gap_closed": -0.72,
+    "p_vs_original": 0.5602198900549725
+   },
+   "h3": {
+    "transplant": [
+     3.295,
+     2.887,
+     3.668
+    ],
+    "original": [
+     3.493,
+     2.95,
+     4.094
+    ],
+    "gap_closed": 0.4,
+    "p_vs_original": 0.328335832083958
+   },
+   "h4": {
+    "transplant": [
+     3.359,
+     2.824,
+     3.902
+    ],
+    "original": [
+     3.18,
+     2.741,
+     3.627
+    ],
+    "gap_closed": 11.53,
+    "p_vs_original": 0.050974512743628186
+   },
+   "h6": {
+    "transplant": [
+     3.289,
+     2.78,
+     3.789
+    ],
+    "original": [
+     3.329,
+     2.893,
+     3.784
+    ],
+    "gap_closed": 0.76,
+    "p_vs_original": 0.1854072963518241
+   },
+   "h8": {
+    "transplant": [
+     3.441,
+     2.947,
+     3.908
+    ],
+    "original": [
+     3.796,
+     3.344,
+     4.292
+    ],
+    "gap_closed": 0.44,
+    "p_vs_original": 0.9015492253873063
+   },
+   "h10": {
+    "transplant": [
+     3.25,
+     2.889,
+     3.59
+    ],
+    "original": [
+     3.528,
+     3.037,
+     4.053
+    ],
+    "gap_closed": 0.24,
+    "p_vs_original": 0.800599700149925
+   },
+   "h14": {
+    "transplant": [
+     3.304,
+     2.806,
+     3.773
+    ],
+    "original": [
+     3.168,
+     2.808,
+     3.519
+    ],
+    "gap_closed": 28.2,
+    "p_vs_original": 0.1374312843578211
+   }
+  },
+  "HAT": {
+   "h0": [
+    3.04,
+    2.606,
+    3.452
+   ],
+   "h1": {
+    "transplant": [
+     2.915,
+     2.428,
+     3.426
+    ],
+    "original": [
+     3.894,
+     3.335,
+     4.525
+    ],
+    "gap_closed": -0.15,
+    "p_vs_original": 0.031984007996002
+   },
+   "h2": {
+    "transplant": [
+     3.179,
+     2.605,
+     3.818
+    ],
+    "original": [
+     4.19,
+     3.542,
+     4.828
+    ],
+    "gap_closed": 0.12,
+    "p_vs_original": 0.0239880059970015
+   },
+   "h3": {
+    "transplant": [
+     3.271,
+     2.841,
+     3.66
+    ],
+    "original": [
+     3.834,
+     3.368,
+     4.341
+    ],
+    "gap_closed": 0.29,
+    "p_vs_original": 0.28835582208895555
+   },
+   "h4": {
+    "transplant": [
+     3.537,
+     3.07,
+     3.898
+    ],
+    "original": [
+     3.734,
+     3.092,
+     4.359
+    ],
+    "gap_closed": 0.72,
+    "p_vs_original": 0.49825087456271866
+   },
+   "h5": {
+    "transplant": [
+     3.44,
+     2.975,
+     3.932
+    ],
+    "original": [
+     3.912,
+     3.3,
+     4.504
+    ],
+    "gap_closed": 0.46,
+    "p_vs_original": 0.6221889055472264
+   },
+   "h7": {
+    "transplant": [
+     3.542,
+     3.06,
+     4.0
+    ],
+    "original": [
+     3.621,
+     3.086,
+     4.158
+    ],
+    "gap_closed": 0.86,
+    "p_vs_original": 0.6661669165417291
+   }
+  },
+  "matched HHT vs HAT distinctness [HHT, HAT, p]": {
+   "h1": [
+    "0.3307",
+    "0.3102",
+    0.1
+   ],
+   "h2": [
+    "0.3248",
+    "0.3522",
+    0.26
+   ],
+   "h3": [
+    "0.3994",
+    "0.3791",
+    0.17
+   ],
+   "h4": [
+    "0.4117",
+    "0.4341",
+    0.68
+   ]
+  }
+ }
+}

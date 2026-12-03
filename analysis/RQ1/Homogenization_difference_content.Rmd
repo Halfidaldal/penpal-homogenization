@@ -1,0 +1,199 @@
+# Loading metric data for original conditions
+
+```{r}
+install.packages("pacman")
+pacman::p_load(tidyverse, readr, here, lme4, gridExtra, ggpubr, emmeans, rstatix, ggsci, pROC, data.table)
+```
+
+```{r}
+#Load metrics for each condition
+source(here::here("R/data.R"))
+stories <- read_data("stories")
+ids <- stories$story_id[stories$cond %in% c("HH", "HA", "AH", "AA-same", "AA-cross")]
+qzhou_emb <- read_emb("qzhou_story", story_id %in% ids)
+gemma <- read_data("xstory_pairs_natural")
+
+meta <- stories[match(rownames(qzhou_emb), stories$story_id), ]
+
+emb_by_cond <- split.data.frame(qzhou_emb, meta$cond)
+n_min <- min(lengths(lapply(emb_by_cond, rownames)))  # 36 (HH)
+```
+
+```{r, Vendi}
+vendi_score <- function(X) {
+  # 1. L2-normalize rows
+  X <- X / sqrt(rowSums(X^2))
+  
+  # 2. Normalized cosine similarity kernel (n x n)
+  K <- tcrossprod(X) / nrow(X)
+  
+  # 3. Eigenvalues of symmetric matrix (drop numerical zeros)
+  ev <- eigen(K, symmetric = TRUE, only.values = TRUE)$values
+  ev <- ev[ev > 1e-12]
+  
+  # 4. exp(Shannon entropy)
+  exp(-sum(ev * log(ev)))
+}
+
+# Compute per condition
+sapply(emb_by_cond, vendi_score)
+
+set.seed(42)
+vendi_summary <- imap_dfr(emb_by_cond, function(X, cond_name) {
+  if (nrow(X) == n_min) {
+    scores <- vendi_score(X)
+  } else {
+    scores <- replicate(1000, vendi_score(X[sample(nrow(X), n_min), ]))
+  }
+  tibble(
+    cond = cond_name,
+    n = nrow(X),
+    vendi_mean = mean(scores),
+    vendi_low  = quantile(scores, 0.025),
+    vendi_high = quantile(scores, 0.975)
+  )
+})
+
+vendi_summary
+
+# Precompute cosine similarity matrix once for fast n = 20 permutation tests
+Z_vendi <- qzhou_emb / sqrt(rowSums(qzhou_emb^2))
+S_full <- tcrossprod(Z_vendi)
+
+vendi_from_sim <- function(S_sub) {
+  K <- S_sub / nrow(S_sub)
+  ev <- eigen(K, symmetric = TRUE, only.values = TRUE)$values
+  ev <- ev[ev > 1e-12]
+  exp(-sum(ev * log(ev)))
+}
+
+vendi_diff_n <- function(S, idx_a, idx_b, n_sub = 20, n_draws = 50) {
+  mean(replicate(n_draws, {
+    ia <- sample(idx_a, n_sub)
+    ib <- sample(idx_b, n_sub)
+    vendi_from_sim(S[ia, ia]) - vendi_from_sim(S[ib, ib])
+  }))
+}
+
+vendi_perm_test <- function(S, idx_a, idx_b, n_sub = 20, n_perm = 1000, n_draws = 50) {
+  obs <- vendi_diff_n(S, idx_a, idx_b, n_sub = n_sub, n_draws = 200)
+  pool <- c(idx_a, idx_b)
+  na <- length(idx_a)
+
+  perm_diffs <- replicate(n_perm, {
+    shuffled <- sample(pool)
+    vendi_diff_n(S, shuffled[seq_len(na)], shuffled[-seq_len(na)], n_sub = n_sub, n_draws = n_draws)
+  })
+
+  p_val <- (1 + sum(abs(perm_diffs) >= abs(obs))) / (n_perm + 1)
+  c(diff = obs, p = p_val)
+}
+
+idx_by_cond <- split(seq_len(nrow(qzhou_emb)), meta$cond)
+
+set.seed(46)
+vendi_perm_summary <- imap_dfr(list(
+  "HH - HA"       = list(idx_by_cond$HH, idx_by_cond$HA),
+  "HH - AH"       = list(idx_by_cond$HH, idx_by_cond$AH),
+  "HH - AA-same"  = list(idx_by_cond$HH, idx_by_cond[["AA-same"]]),
+  "HH - AA-cross" = list(idx_by_cond$HH, idx_by_cond[["AA-cross"]]),
+  "HA - AA-same"  = list(idx_by_cond$HA, idx_by_cond[["AA-same"]])
+), function(idx, name) {
+  res <- vendi_perm_test(S_full, idx[[1]], idx[[2]], n_sub = 20, n_perm = 1000, n_draws = 50)
+  tibble(pair = name, vendi_diff_n20 = res["diff"], p = res["p"])
+})
+
+vendi_perm_summary
+
+```
+
+```{r, gemma}
+gemma_content <- gemma |>
+  filter(measure == "content", pool %in% c("HH", "HA", "AA-same", "AA-cross")) %>%
+  mutate(pool = factor(pool, levels = c("HH", "HA", "AA-same", "AA-cross")))
+
+m_gain  <- lmer(gain ~ pool + (1 | story_id) + (1 | ctx_story), data = gemma_content)
+m_adj   <- lmer(gain ~ pool + s_bos + (1 | story_id) + (1 | ctx_story), data = gemma_content)
+m_share <- lmer(share ~ pool + (1 | story_id) + (1 | ctx_story), data = gemma_content)
+
+summary(m_gain)
+summary(m_adj)
+summary(m_share)
+
+```
+
+```{r, plot-gemma}
+library(ggplot2)
+
+# Ensure pool is a factor with the correct order
+gemma_content <- gemma_content %>%
+  mutate(pool = factor(pool, levels = c("HH", "HA", "AA-same", "AA-cross")))
+
+# Create the plot
+p1 <- ggplot(gemma_content, aes(x = pool, y = share, color = pool)) +
+  geom_violin(alpha = 0.3) +
+  stat_summary(aes(group = 1), fun = mean, geom = "line", linewidth = 1, color = "grey40") +
+  stat_summary(fun = mean, geom = "point", size = 3, aes(fill = pool)) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2) +
+  scale_fill_brewer(palette = "Set1") +
+  scale_color_brewer(palette = "Set1") +
+  labs(
+    title = "Information Sharing over Conditions",
+    x = "Condition",
+    y = "Share"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+# Print the plot
+print(p1)
+```
+
+```{r, MMD}
+Z <- qzhou_emb / sqrt(rowSums(qzhou_emb^2))
+D2 <- 2 - 2 * tcrossprod(Z)
+D2[D2 < 0] <- 0
+bw <- median(D2[upper.tri(D2)])          # <-- fixed kernel width
+K_full <- exp(-D2 / bw)                  # <-- shared Gaussian kernel for all pairs
+
+
+mmd2_perm_test <- function(K, idx_x, idx_y, n_perm = 5000) {
+  nx <- length(idx_x)
+  ny <- length(idx_y)
+  pool <- c(idx_x, idx_y)
+  K_sub <- K[pool, pool]
+  n <- nx + ny
+
+  mmd2_from_idx <- function(ix) {
+    iy <- setdiff(seq_len(n), ix)
+    kxx <- K_sub[ix, ix]; diag(kxx) <- 0
+    kyy <- K_sub[iy, iy]; diag(kyy) <- 0
+    sum(kxx) / (nx * (nx - 1)) + sum(kyy) / (ny * (ny - 1)) - 2 * mean(K_sub[ix, iy])
+  }
+
+  obs <- mmd2_from_idx(seq_len(nx))
+  perm_vals <- replicate(n_perm, mmd2_from_idx(sample.int(n, nx)))
+  p_val <- (1 + sum(perm_vals >= obs)) / (n_perm + 1)
+
+  c(mmd2 = obs, p = p_val)
+}
+
+idx_by_cond <- split(seq_len(nrow(qzhou_emb)), meta$cond)
+
+mmd_summary <- imap_dfr(list(
+  "HH vs HA" = list(idx_by_cond$HH, idx_by_cond$HA),
+  "HH vs AH" = list(idx_by_cond$HH, idx_by_cond$AH),
+  "HH vs AA-same" = list(idx_by_cond$HH, idx_by_cond[["AA-same"]])
+), function(idx, name) {
+  res <- mmd2_perm_test(K_full, idx[[1]], idx[[2]])
+  tibble(pair = name, mmd2 = res["mmd2"], p = res["p"])
+})
+
+mmd_summary
+
+```
+
+```{r, time-window}
+
+
+```
