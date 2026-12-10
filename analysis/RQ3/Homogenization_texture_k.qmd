@@ -1,0 +1,77 @@
+---
+title: "RQ3: Masked-Gemma Form/Texture Homogenization Across Opening Length (k)"
+format: html
+---
+
+```{r, setup}
+if (!requireNamespace("pacman", quietly = TRUE)) install.packages("pacman")
+pacman::p_load(tidyverse, readr, here, lme4, emmeans, ggsci, data.table)
+
+fig_dir <- here::here("figures")
+dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
+```
+
+```{r, load-data}
+source(here::here("R/data.R"))
+
+# Load RQ3 grid window metadata and masked-Gemma texture scores
+windows_grid <- read_data("windows") %>%
+  filter(wtype == "grid")
+
+xstory_texture <- read_data("xstory_pairs_grid") %>%
+  filter(measure == "texture") %>%
+  per_arm()   # the shared AI baseline (AA-same) copied into each arm (R/data.R)
+```
+
+# Masked-Gemma Texture Share Across Opening Length k (l = 1)
+
+```{r, rq3-gemma-texture}
+# Valid (arm, k, p) cells for immediate post-cut windows (l == 1, where p = k + 1)
+valid_kp <- windows_grid %>%
+  filter(kind == "transplant", l == 1) %>%
+  distinct(arm, k, p)
+
+# Match transplant (l == 1) with position-matched k0pos (AI floor) and original (ceiling)
+texture_k <- xstory_texture %>%
+  filter(
+    (kind == "transplant" & l == 1) |
+    (kind %in% c("k0pos", "original"))
+  ) %>%
+  mutate(k_plot = ifelse(kind == "transplant", k, p - 1L)) %>%
+  semi_join(valid_kp, by = c("arm", "k_plot" = "k", "p")) %>%
+  group_by(arm, kind, k_plot, story_id) %>%
+  summarise(story_share = mean(share), .groups = "drop") %>%
+  group_by(arm, kind, k = k_plot) %>%
+  summarise(
+    share_mean = mean(story_share),
+    share_se   = sd(story_share) / sqrt(n()),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    arm  = factor(arm, levels = c("HHT", "HAT", "AHT")),
+    kind = factor(kind, levels = c("transplant", "original", "k0pos"),
+                  labels = c("Transplant", "Original (ceiling)", "k=0 AI baseline (k0pos)"))
+  )
+
+p_rq3_tex <- ggplot(texture_k, aes(x = k, y = share_mean, color = kind, linetype = kind, group = kind)) +
+  geom_ribbon(aes(ymin = share_mean - 1.96 * share_se, ymax = share_mean + 1.96 * share_se, fill = kind), alpha = 0.12, color = NA) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  facet_wrap(~ arm, scales = "free_x") +
+  scale_x_continuous(breaks = sort(unique(texture_k$k))) +
+  scale_y_reverse() +
+  scale_linetype_manual(values = c("solid", "dashed", "dotted")) +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  labs(
+    title = "RQ3: Masked-Gemma Texture Share Across k vs. Position-Matched Baselines (l = 1)",
+    x = "Opening length k (matched at story position p = k + 1)",
+    y = "Mean share (95% CI; reversed: higher = more diverse)",
+    color = NULL, fill = NULL, linetype = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(p_rq3_tex)
+ggsave(file.path(fig_dir, "rq3_texture_gemma_k.png"), plot = p_rq3_tex, width = 10, height = 4.5, dpi = 300, bg = "white")
+```

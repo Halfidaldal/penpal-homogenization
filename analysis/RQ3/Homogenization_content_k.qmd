@@ -1,0 +1,249 @@
+---
+title: "RQ3: Does more human text recover more diversity?"
+format: html
+---
+
+The row at lag 1 of the cut × lag grid (Brain: 2026-11-18 RQ3-RQ4 grid redesign): the five model turns right after the human (contributions k + 1 to k + 5), at every cut. Each cut is its own cell. Two things move with the cut besides the human text: the window sits later in the story, and in HAT and AHT a cut holds fewer human contributions than its k (HAT k = 2h − 1, AHT k = 2h). So the arms are compared on human contributions h, and each value is set against the AI baseline at the same contributions, which carries the story's arc. The baseline is the same for all three arms: the AA-same stories (Claude, gpt-4.1, Llama, Qwen; gpt-4.1 stands in for gpt-4o until AA is resimulated).
+
+In HAT and AHT the original is an HA or AH story, half of it model text, so it is not a human ceiling. AH stories end at contribution 17, so AHT's last cut (h = 7) has no original.
+
+```{r, setup}
+if (!requireNamespace("pacman", quietly = TRUE)) install.packages("pacman")
+pacman::p_load(tidyverse, here, lmerTest)
+
+fig_dir <- here::here("figures")
+dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
+```
+
+```{r, load-data}
+source(here::here("R/data.R"))
+
+windows_grid <- read_data("windows") %>% filter(wtype == "grid")
+qzhou_grid   <- read_emb("qzhou_window", window_id %in% windows_grid$window_id)
+gemini_grid  <- read_emb("gemini_window", window_id %in% windows_grid$window_id)[rownames(qzhou_grid), ]
+# row = the window's row in qzhou_grid / gemini_grid; per_arm() copies the shared AI baseline into each arm (R/data.R)
+grid_meta    <- windows_grid[match(rownames(qzhou_grid), windows_grid$window_id), ] %>% mutate(row = row_number()) %>% per_arm()
+xstory_grid  <- read_data("xstory_pairs_grid") %>% filter(measure == "content") %>% per_arm()
+phi_win      <- read_data("phi_windows")
+
+arms     <- c("HHT", "HAT", "AHT")
+kinds    <- c(transplant = "Transplant", original = "Original", k0pos = "AI baseline (k = 0)")
+measures <- c(gemini = "Gemini-001 Vendi", gemma = "Gemma content share", vendi = "QZhou Vendi (supporting)")
+
+# The lag-1 cells: one per (arm, cut), at position p = k + 1, with its human contributions h
+lag1 <- grid_meta %>%
+  filter(kind == "transplant", l == 1) %>%
+  distinct(arm, cut = k, h, p)
+lag1
+```
+
+# Measures per cell
+
+The transplant window at lag 1, and the AI baseline and the original at the same contributions. HHT continues each opening twice (two models), and the two continuations share their content, so a Vendi subset takes one window per opening. Gemma and φ average each opening's windows first, so the SE is over openings.
+
+```{r, cells}
+vendi_from_sim <- function(S_sub) {
+  K <- S_sub / nrow(S_sub)
+  ev <- eigen(K, symmetric = TRUE, only.values = TRUE)$values
+  ev <- ev[ev > 1e-12]
+  exp(-sum(ev * log(ev)))
+}
+
+Z_grid   <- qzhou_grid / sqrt(rowSums(qzhou_grid^2))
+Z_gemini <- gemini_grid / sqrt(rowSums(gemini_grid^2))
+
+# Vendi of a cell: mean over 200 subsets of 20 windows, one window per source; lo/hi = middle 95% of the subsets
+# (a spread, not a CI). Seeded per cell, so the shared AI baseline gets the same value in every arm.
+vendi_cell <- function(idx, src, Z = Z_grid, n_sub = 20, n_draws = 200) {
+  set.seed(42)
+  S <- tcrossprod(Z[idx, , drop = FALSE])
+  by_src <- split(seq_along(idx), src)
+  v <- replicate(n_draws, {
+    one <- vapply(by_src, function(i) i[sample.int(length(i), 1)], integer(1))
+    s <- sample(one, min(n_sub, length(one)))
+    vendi_from_sim(S[s, s])
+  })
+  tibble(value = mean(v), lo = unname(quantile(v, .025)), hi = unname(quantile(v, .975)))
+}
+
+in_row <- function(d) {
+  d %>%
+    filter((kind == "transplant" & l == 1) | kind != "transplant") %>%
+    select(-h) %>%
+    inner_join(lag1, by = c("arm", "p"))
+}
+
+vendi_cells <- grid_meta %>%
+  in_row() %>%
+  group_by(arm, kind, cut, h) %>%
+  summarise(vendi_cell(row, src, Z = Z_grid), n = n_distinct(src), .groups = "drop")
+
+gemini_cells <- grid_meta %>%
+  in_row() %>%
+  group_by(arm, kind, cut, h) %>%
+  summarise(vendi_cell(row, src, Z = Z_gemini), n = n_distinct(src), .groups = "drop")
+
+# Gemma: each target window's mean share over its contexts, averaged per source, then mean +/- 95% CI over sources.
+# Contexts come from any writer (same_writer marks pairs by the same model), in every cell alike.
+src_of <- setNames(windows_grid$src, windows_grid$window_id)
+gemma_cells <- xstory_grid %>%
+  in_row() %>%
+  group_by(arm, kind, cut, h, window_id) %>%
+  summarise(share = mean(share), .groups = "drop") %>%
+  mutate(src = src_of[window_id]) %>%
+  group_by(arm, kind, cut, h, src) %>%
+  summarise(share = mean(share), .groups = "drop") %>%
+  group_by(arm, kind, cut, h) %>%
+  summarise(value = mean(share), se = sd(share) / sqrt(n()), n = n(), .groups = "drop") %>%
+  mutate(lo = value - 1.96 * se, hi = value + 1.96 * se) %>%
+  select(-se)
+
+cells <- bind_rows(gemini = gemini_cells, gemma = gemma_cells, vendi = vendi_cells, .id = "measure") %>%
+  mutate(arm = factor(arm, arms), kind = factor(kinds[as.character(kind)], kinds))
+```
+
+# 1. Raw values
+
+For reference: the raw values fall or rise with the cut partly because the window moves later in the story, which the AI baseline shows too. Vendi: higher = more varied. Gemma share: higher = more alike.
+
+```{r, rq3-raw}
+plot_raw <- function(m, title, y) {
+  p <- ggplot(filter(cells, measure == m), aes(h, value, color = kind, fill = kind)) +
+    geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.12, color = NA) +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 1.8) +
+    facet_wrap(~ arm, scales = "free_x") +
+    scale_x_continuous(breaks = sort(unique(lag1$h))) +
+    scale_color_brewer(palette = "Set1") +
+    scale_fill_brewer(palette = "Set1") +
+    labs(title = title, x = "Human contributions before the cut (h)", y = y, color = NULL, fill = NULL) +
+    theme_minimal() +
+    theme(legend.position = "bottom")
+  if (m == "gemma") p <- p + scale_y_reverse()
+  p
+}
+
+p_rq3_raw_gemini <- plot_raw("gemini", "RQ3: Gemini-001 Vendi of the five model turns after the cut (raw)",
+                             "Vendi (middle 95% of subsets of 20)")
+p_rq3_raw_gemma  <- plot_raw("gemma", "RQ3: Gemma content share of the five model turns after the cut (raw)",
+                             "Mean share (95% CI over sources; reversed: higher = more diverse)")
+p_rq3_raw_vendi  <- plot_raw("vendi", "RQ3 (supporting): QZhou Vendi of the five model turns after the cut (raw)",
+                             "Vendi (middle 95% of subsets of 20)")
+print(p_rq3_raw_gemini)
+print(p_rq3_raw_gemma)
+print(p_rq3_raw_vendi)
+ggsave(file.path(fig_dir, "rq3_content_raw_gemini.png"), plot = p_rq3_raw_gemini, width = 10, height = 4.5, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "rq3_content_raw_gemma.png"),  plot = p_rq3_raw_gemma,  width = 10, height = 4.5, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "rq3_content_raw_qzhou_supporting.png"), plot = p_rq3_raw_vendi, width = 10, height = 4.5, dpi = 300, bg = "white")
+```
+
+# 2. Distance from the AI baseline
+
+Each arm against the AI baseline at the same contributions (the same AA-same stories for every arm), so 0 is AA and above 0 means more distinct than AA: more varied (Vendi), or less alike (Gemma: AA's share minus the cell's). The arms share a panel, matched on human contributions. Solid: the transplant; dashed: the original.
+
+```{r, rq3-excess}
+excess <- cells %>%
+  filter(kind != kinds["k0pos"]) %>%
+  left_join(cells %>% filter(kind == kinds["k0pos"]) %>% select(measure, arm, cut, aa = value),
+            by = c("measure", "arm", "cut")) %>%
+  mutate(excess = if_else(measure == "gemma", aa - value, value - aa))
+
+plot_excess <- function(m, title, y) {
+  ggplot(filter(excess, measure == m), aes(h, excess, color = kind, linetype = kind, group = kind)) +
+    geom_hline(yintercept = 0, linetype = "dotted", color = "grey40") +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 1.8) +
+    facet_wrap(~ arm, scales = "free_x") +
+    scale_x_continuous(breaks = sort(unique(lag1$h))) +
+    scale_color_brewer(palette = "Set1") +
+    scale_linetype_manual(values = c("solid", "dashed")) +
+    labs(title = title, x = "Human contributions before the cut (h)", y = y, color = NULL, linetype = NULL) +
+    theme_minimal() +
+    theme(legend.position = "bottom")
+}
+
+p_rq3_ex_gemini <- plot_excess("gemini", "RQ3: Gemini-001 Vendi above the AI baseline, by human contributions",
+                               "Vendi minus AA's at the same contributions")
+p_rq3_ex_gemma  <- plot_excess("gemma", "RQ3: Gemma content share below the AI baseline, by human contributions",
+                               "AA's share minus the cell's at the same contributions")
+p_rq3_ex_vendi  <- plot_excess("vendi", "RQ3 (supporting): QZhou Vendi above the AI baseline, by human contributions",
+                               "Vendi minus AA's at the same contributions")
+print(p_rq3_ex_gemini)
+print(p_rq3_ex_gemma)
+print(p_rq3_ex_vendi)
+ggsave(file.path(fig_dir, "rq3_content_excess_gemini.png"), plot = p_rq3_ex_gemini, width = 10, height = 4.5, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "rq3_content_excess_gemma.png"),  plot = p_rq3_ex_gemma,  width = 10, height = 4.5, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "rq3_content_excess_qzhou_supporting.png"), plot = p_rq3_ex_vendi, width = 10, height = 4.5, dpi = 300, bg = "white")
+
+excess %>%
+  group_by(measure, arm, kind) %>%
+  summarise(mean_excess = mean(excess), cuts = n(), .groups = "drop")
+```
+
+# 3. Dependence on the opening (φ)
+
+φ − φ_mis: how much more of the window its own human opening explains than another source's opening at the same cut. 0 means the opening explains nothing specific. The opening is the source's human contributions up to the cut; in AHT these are the human's replies only, since the model wrote the premise. The original is the source story's own continuation (in HAT and AHT half model text).
+
+```{r, rq3-phi}
+phi_k <- phi_win %>%
+  filter(l == 1) %>%
+  mutate(d = phi - phi_mis) %>%
+  group_by(arm, kind, k, h, src) %>%
+  summarise(d = mean(d), .groups = "drop") %>%
+  group_by(arm, kind, k, h) %>%
+  summarise(phi = mean(d), se = sd(d) / sqrt(n()), .groups = "drop") %>%
+  mutate(arm = factor(arm, arms), kind = factor(kinds[kind], kinds))
+
+p_rq3_phi <- ggplot(phi_k, aes(h, phi, color = kind, fill = kind, linetype = kind)) +
+  geom_hline(yintercept = 0, linetype = "dotted", color = "grey40") +
+  geom_ribbon(aes(ymin = phi - 1.96 * se, ymax = phi + 1.96 * se), alpha = 0.12, color = NA) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 1.8) +
+  facet_wrap(~ arm, scales = "free_x") +
+  scale_x_continuous(breaks = sort(unique(lag1$h))) +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  scale_linetype_manual(values = c("solid", "dashed")) +
+  labs(title = "RQ3: own-opening phi - phi_mis of the five model turns after the cut",
+       x = "Human contributions before the cut (h)", y = "Mean phi - phi_mis (95% CI over sources)",
+       color = NULL, fill = NULL, linetype = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(p_rq3_phi)
+ggsave(file.path(fig_dir, "rq3_content_phi.png"), plot = p_rq3_phi, width = 10, height = 4.5, dpi = 300, bg = "white")
+```
+
+# 4. Tests
+
+Gemma pairs at lag 1 (content, the main measure; masked text, texture): the transplant cells, and the AI baseline and the original at the same contributions, with the AI baseline as reference. `kindtransplant` is the transplant's share minus AA's at one human contribution (below 0 = less alike than AA); `kindtransplant:h1` is how that gap changes with each further human contribution; `h1` is AA's own change along the same positions (the story's arc). The transplant's level changes by `h1` + `kindtransplant:h1` per contribution.
+
+```{r, rq3-tests}
+# Wald 95% CIs and Satterthwaite p-values for the listed fixed effects
+fx <- function(m, terms) {
+  s <- coef(summary(m)); ci <- confint(m, parm = terms, method = "Wald")
+  tibble(term = terms, est = s[terms, "Estimate"], lo = ci[terms, 1], hi = ci[terms, 2], p = s[terms, "Pr(>|t|)"])
+}
+# Crossed random intercepts: target and context story, and their sources (the human opening; an AA story is its own
+# source, so for AA rows the two terms coincide and lme4 may report a singular fit; the estimates do not change
+# with the optimizer)
+re   <- "(1 | story_id) + (1 | ctx_story) + (1 | source_target) + (1 | source_context)"
+ctrl <- lmerControl(optimizer = "bobyqa", calc.derivs = FALSE)
+pairs_grid <- read_data("xstory_pairs_grid") %>% filter(measure %in% c("content", "texture")) %>% per_arm()
+
+B <- pairs_grid %>%
+  filter((kind == "transplant" & l == 1) | kind != "transplant") %>%
+  select(-h) %>%
+  inner_join(lag1, by = c("arm", "p")) %>%
+  mutate(kind = factor(kind, c("k0pos", "transplant", "original")), h1 = h - 1)
+
+rq3_tests <- B %>%
+  group_by(measure, arm) %>%
+  group_modify(function(d, key) {
+    fit <- lmer(as.formula(paste("share ~ kind * h1 +", re)), d, control = ctrl)
+    fx(fit, c("kindtransplant", "kindtransplant:h1", "kindoriginal", "h1"))
+  }) %>%
+  ungroup()
+
+rq3_tests %>% mutate(across(est:hi, ~ signif(.x, 3)), p = signif(p, 2))
+```

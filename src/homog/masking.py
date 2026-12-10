@@ -5,11 +5,15 @@ spaCy en_core_web_sm tags every token. Content words are NOUN, PROPN, VERB, ADJ,
               overlaps one).
   masked text: every content word replaced by its tag in capitals ("the old keeper climbed" -> "the ADJ NOUN VERB");
               tag_spans = character spans of the tags in the masked text. Tags are located as spans, not by matching
-              token strings: Gemma splits " NOUN", " PROPN", " VERB" and " ADJ" into two pieces, and the 3 Nov string
-              match missed them (fixed 18 Nov). Texture = function words and punctuation = tokens outside tag_spans.
+              token strings: Gemma splits " NOUN", " PROPN", " VERB" and " ADJ" into two pieces, which a string match
+              would miss. Texture = function words and punctuation = tokens outside tag_spans.
 Contribution boundaries (character spans in the plain text) are carried over to the masked text.
+Robustness variant (content_pos=CONTENT_PRON, flag --mask-pron in scripts 01 and 04): pronouns also count as content.
+They point at the characters ("she", "they", "his"), so a shared texture that survives without them is less likely
+to be hidden content.
 """
 CONTENT = {"NOUN", "PROPN", "VERB", "ADJ", "ADV", "NUM"}
+CONTENT_PRON = CONTENT | {"PRON"}
 _nlp = None
 
 
@@ -21,15 +25,16 @@ def nlp():
     return _nlp
 
 
-def mask(texts, bounds=None, batch_size=64):
-    """texts: list of str; bounds: optional list (per text) of [(start, end), ...] contribution spans.
+def mask(texts, bounds=None, batch_size=64, content_pos=CONTENT):
+    """texts: list of str; bounds: optional list (per text) of [(start, end), ...] contribution spans;
+    content_pos: the POS tags that count as content (CONTENT, or CONTENT_PRON for the pronoun variant).
     Returns one dict per text: masked, content_spans, tag_spans, masked_bounds (None without bounds)."""
     out = []
     for i, doc in enumerate(nlp().pipe(texts, batch_size=batch_size)):
         parts, content, tags, pos, starts = [], [], [], 0, []
         for t in doc:
             starts.append((t.idx, pos))                       # original offset -> masked offset of each token
-            if t.pos_ in CONTENT:
+            if t.pos_ in content_pos:
                 content.append((t.idx, t.idx + len(t.text))); tags.append((pos, pos + len(t.pos_))); s = t.pos_
             else:
                 s = t.text

@@ -5,8 +5,23 @@ padding, no instruction, unit-normalised; whole texts, no chunking. Needs transf
 every pair of texts comes out at cosine ~.99, so encode_qzhou aborts if the mean pairwise cosine is above .95.
 CISR (VM lang/style_embed.py, lang/v4/gpu_v4.py style): AnnaWegmann/Style-Embedding; each text split into 150-word
 chunks, chunks embedded and unit-normalised, their sum normalised again (chunk-and-pool).
+Glyph normalisation (Brain: 2026-11-24 CISR typography check, level L1): about half of CISR's writer signal is how
+punctuation is typed, so CISR embeds normalised text. Curly quotes become straight ones, every dash becomes " - ",
+"..." replaces the ellipsis character, whitespace is collapsed. Punctuation choices are kept, glyphs removed.
 """
+import re
 import numpy as np
+
+_GLYPHS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'",
+                         "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"', "\u2033": '"',
+                         "\u00ab": '"', "\u00bb": '"', "\u2026": "..."})
+_DASH = re.compile(r"\s*(?:[\u2012\u2013\u2014\u2015\u2212]|--+|(?<=\s)-(?=\s))\s*")
+
+
+def normalise_glyphs(t):
+    """L1 glyph normalisation (see module docstring). A hyphen inside a word (well-known) is not a dash."""
+    t = _DASH.sub(" - ", t.translate(_GLYPHS))
+    return re.sub(r"\s+", " ", t).strip()
 
 
 def encode_qzhou(texts):

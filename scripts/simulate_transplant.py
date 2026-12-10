@@ -8,10 +8,13 @@ random 2-5 word cut on every generated contribution; each seat keeps its own his
   HAT: each human-opened HA story is continued by its own model (the one that wrote its AI turns).
   AHT: each AI-opened HA story (AH) is continued by its own model, at the even cuts k = 2, 4, 6, 8, 10, 14: these end
        on a human turn and hold h = k / 2 human contributions, matching HAT's odd cuts (added 3 Dec 2026).
+  control: gpt-4o writing a whole story with no human text (k = 0), the AI baseline of HAT and AHT next to AA-same.
+       The 16 Oct run made 10 (control__gpt-4o__00-09); 10 more (10-19) give gpt-4o 20, like every AA-same model
+       (decided 18 Nov, run 3 Dec 2026).
 These are the HH stories of the new collection round, and the 19 human-opened HA stories the 16 Oct run did not
-sample (it took 10 per HA model) plus any new ones. Claude Sonnet 4.5 is retired: HHT leaves Claude out and spreads
-the stories over the three other AA models; an HA or AH story written by Sonnet 4.5 cannot be continued by its own
-model and is skipped (none of the human-opened ones is left to do; 12 of the 41 AI-opened ones).
+sample (it took 10 per HA model) plus any new ones. HHT leaves Claude out and spreads the stories over
+the three other AA models. Claude Sonnet 4.5 has left Anthropic's API but is still served on OpenRouter (Amazon
+Bedrock), the route the platform used for Claude, so HA and AH stories written by it are continued with it there.
 Sources: data/{human-human,human-ai}/interim/interaction_level_stories_filtered.csv (cleaned stories, in true turn
 order); a story is to do if it is not a source_story in data/raw/simulations/growing_transplant_turns.csv.
 API keys: .env in the repo root (OPENAI_API_KEY, ANTHROPIC_API_KEY, HF_API_KEY, OPENROUTER_API_KEY).
@@ -42,9 +45,12 @@ MODELS = {
     "qwen-72b": dict(provider="huggingface", model_name="qwen/qwen-2.5-72b-instruct",
                      base_url="https://openrouter.ai/api/v1", env_key="OPENROUTER_API_KEY"),
     "gpt-4o": dict(provider="openai", model_name="gpt-4o", env_key="OPENAI_API_KEY"),
+    "claude-sonnet-4.5": dict(provider="anthropic", model_name="anthropic/claude-sonnet-4.5",
+                              base_url="https://openrouter.ai/api/v1", env_key="OPENROUTER_API_KEY"),
 }
-HA_OWN = {"1": "gpt-4o", "3": "llama-70b", "4": "qwen-72b"}   # HA / AH llm_type -> model (2 = Sonnet 4.5, retired)
-HHT_MODELS = ["gpt-4.1", "llama-70b", "qwen-72b"]
+HA_OWN = {"1": "gpt-4o", "2": "claude-sonnet-4.5", "3": "llama-70b", "4": "qwen-72b"}   # HA / AH llm_type -> model
+HHT_MODELS = ["gpt-4o", "llama-70b", "qwen-72b"]   # gpt-4.1 until 8 Dec 2026 (see simulate_gpt4o_swap.py)
+CONTROLS = {"gpt-4o": range(10, 20)}
 DONE_SOURCES = ROOT / "data" / "raw" / "simulations" / "growing_transplant_turns.csv"
 OUTF = ROOT / "data" / "raw" / "simulations" / "growing_transplant_turns_batch2.csv"
 lock = threading.Lock()
@@ -90,6 +96,8 @@ def plan():
             m = HA_OWN[s["llm_type"]]
             for k in CUTS[arm]:
                 jobs.append(dict(sid=f"{arm}__{s['story_id']}__k{k:02d}__{m}", arm=arm, source=s, k=k, model=m))
+    for m, ids in CONTROLS.items():
+        jobs += [dict(sid=f"control__{m}__{i:02d}", arm="control", source=None, k=0, model=m) for i in ids]
     return jobs
 
 
@@ -116,7 +124,7 @@ def run_story(job):
     P = {s: get_provider(cfg["provider"], key, cfg["model_name"], cfg.get("base_url")) for s in "AB"}
     H = {"A": [], "B": []}
     rng = random.Random(f"{SEED}|{job['sid']}")
-    src = job["source"]["contributions"]
+    src = job["source"]["contributions"] if job["source"] else []
     rows, last = [], ""
     for c in range(N_CONTRIB):
         seat = "A" if c % 2 == 0 else "B"
@@ -130,8 +138,8 @@ def run_story(job):
             text = truncate_user_input(strip_input_echo(gen(P[seat], sp, inp, H[seat]), inp), rng.randint(2, 5))
             origin = "ai_sim"
         H[seat] += [{"role": "user", "content": inp}, {"role": "assistant", "content": text}]
-        rows.append(dict(story_id=job["sid"], arm=job["arm"], source_story=job["source"]["story_id"],
-                         source_cond=job["source"]["cond"], k=job["k"], model=job["model"], contribution=c + 1, turn=turn,
+        rows.append(dict(story_id=job["sid"], arm=job["arm"], source_story=job["source"]["story_id"] if job["source"] else None,
+                         source_cond=job["source"]["cond"] if job["source"] else None, k=job["k"], model=job["model"], contribution=c + 1, turn=turn,
                          slot="author_1" if seat == "A" else "author_2", seat=seat, origin=origin, text=text))
         last = text
     df = pd.DataFrame(rows)
@@ -149,6 +157,7 @@ def main():
     todo = [j for j in jobs if j["sid"] not in done]
     D = pd.DataFrame([{k: v for k, v in j.items() if k != "source"} for j in jobs])
     n = {arm: len({j["source"]["story_id"] for j in jobs if j["arm"] == arm}) for arm in CUTS}
+    n["control"] = sum(j["arm"] == "control" for j in jobs)
     print(f"sources: {n}; {len(jobs)} stories planned ({len(done)} done), "
           f"{sum(N_CONTRIB - j['k'] for j in todo)} API calls to go")
     if len(D):

@@ -1,0 +1,81 @@
+---
+title: "RQ4: Masked-Gemma Form/Texture Decay Across Lag (l)"
+format: html
+---
+
+```{r, setup}
+if (!requireNamespace("pacman", quietly = TRUE)) install.packages("pacman")
+pacman::p_load(tidyverse, readr, here, lme4, emmeans, ggsci, data.table)
+
+fig_dir <- here::here("figures")
+dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
+```
+
+```{r, load-data}
+source(here::here("R/data.R"))
+
+# Load masked-Gemma texture scores on RQ4 grid windows
+xstory_texture <- read_data("xstory_pairs_grid") %>%
+  filter(measure == "texture") %>%
+  per_arm()   # the shared AI baseline (AA-same) copied into each arm (R/data.R)
+```
+
+# Masked-Gemma Texture Share Across Lag l
+
+```{r, rq4-gemma-texture}
+# Story-level mean share per (arm, k, l, p) for transplant
+tex_tr_cells <- xstory_texture %>%
+  filter(kind == "transplant") %>%
+  group_by(arm, k, l, p, story_id) %>%
+  summarise(story_share = mean(share), .groups = "drop") %>%
+  group_by(arm, k, l, p) %>%
+  summarise(transplant = mean(story_share), .groups = "drop")
+
+# Position-matched k0pos and original mean share per (arm, p)
+tex_base_cells <- xstory_texture %>%
+  filter(kind %in% c("k0pos", "original")) %>%
+  group_by(arm, kind, p, story_id) %>%
+  summarise(story_share = mean(share), .groups = "drop") %>%
+  group_by(arm, kind, p) %>%
+  summarise(base_share = mean(story_share), .groups = "drop") %>%
+  pivot_wider(names_from = kind, values_from = base_share)
+
+# Join position-matched baselines and average across k at each lag l
+texture_l <- tex_tr_cells %>%
+  left_join(tex_base_cells, by = c("arm", "p")) %>%
+  pivot_longer(cols = c(transplant, original, k0pos), names_to = "kind", values_to = "score") %>%
+  filter(!is.na(score)) %>%
+  group_by(arm, kind, l) %>%
+  summarise(
+    share_mean = mean(score),
+    share_se   = if (n() > 1) sd(score) / sqrt(n()) else 0,
+    .groups = "drop"
+  ) %>%
+  mutate(
+    arm  = factor(arm, levels = c("HHT", "HAT", "AHT")),
+    kind = factor(kind, levels = c("transplant", "original", "k0pos"),
+                  labels = c("Transplant", "Original (ceiling)", "k=0 AI baseline (k0pos)"))
+  )
+
+p_rq4_tex <- ggplot(texture_l, aes(x = l, y = share_mean, color = kind, linetype = kind, group = kind)) +
+  geom_ribbon(aes(ymin = share_mean - 1.96 * share_se, ymax = share_mean + 1.96 * share_se, fill = kind), alpha = 0.12, color = NA) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 1.8) +
+  facet_wrap(~ arm) +
+  scale_x_continuous(breaks = seq(1, 15, by = 2)) +
+  scale_y_reverse() +
+  scale_linetype_manual(values = c("solid", "dashed", "dotted")) +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  labs(
+    title = "RQ4: Masked-Gemma Texture Share Across Lag l (Mean Across k)",
+    x = "Lag l (contributions after cut k)",
+    y = "Mean share (95% CI across k; reversed: higher = more diverse)",
+    color = NULL, fill = NULL, linetype = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(p_rq4_tex)
+ggsave(file.path(fig_dir, "rq4_texture_gemma_l.png"), plot = p_rq4_tex, width = 10, height = 4.5, dpi = 300, bg = "white")
+```

@@ -1,0 +1,389 @@
+---
+title: "RQ4: How long does a human opening last?"
+format: html
+---
+
+Two readings of the cut × lag grid (Brain: 2026-11-18 RQ3-RQ4 grid redesign). Section 1 follows each amount of human text along the lag, only over the lags that every cut in the region reaches, so the amount of human text stays fixed as the lag grows. Section 2 follows a single human contribution to the end of the story.
+
+```{r, setup}
+if (!requireNamespace("pacman", quietly = TRUE)) install.packages("pacman")
+pacman::p_load(tidyverse, here, lmerTest)
+
+fig_dir <- here::here("figures")
+dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
+```
+
+```{r, load-data}
+source(here::here("R/data.R"))
+
+windows_grid <- read_data("windows") %>% filter(wtype == "grid")
+qzhou_grid   <- read_emb("qzhou_window", window_id %in% windows_grid$window_id)
+gemini_grid  <- read_emb("gemini_window", window_id %in% windows_grid$window_id)[rownames(qzhou_grid), ]
+# row = the window's row in qzhou_grid / gemini_grid; per_arm() copies the shared AI baseline into each arm (R/data.R)
+grid_meta    <- windows_grid[match(rownames(qzhou_grid), windows_grid$window_id), ] %>% mutate(row = row_number()) %>% per_arm()
+xstory_grid  <- read_data("xstory_pairs_grid") %>% filter(measure == "content") %>% per_arm()
+phi_win      <- read_data("phi_windows")
+phi_turns    <- read_data("phi_turns")
+
+arms     <- c("HHT", "HAT", "AHT")
+kinds    <- c(transplant = "Transplant", original = "Original", k0pos = "AI baseline (k = 0)")
+measures <- c(gemini = "Gemini-001 Vendi", gemma = "Gemma content share", vendi = "QZhou Vendi (supporting)")
+```
+
+# Measures per grid cell
+
+A cell is a transplant cut and lag (arm, k, l), or a reference at a position (arm, p): the AI baseline (k0pos; the AA-same stories, the same for every arm) and the original stories at the same contributions. References have k = l = -1 in the tables.
+
+```{r, cells}
+vendi_from_sim <- function(S_sub) {
+  K <- S_sub / nrow(S_sub)
+  ev <- eigen(K, symmetric = TRUE, only.values = TRUE)$values
+  ev <- ev[ev > 1e-12]
+  exp(-sum(ev * log(ev)))
+}
+
+Z_grid   <- qzhou_grid / sqrt(rowSums(qzhou_grid^2))
+Z_gemini <- gemini_grid / sqrt(rowSums(gemini_grid^2))
+
+# Vendi of a cell: mean over 100 random subsets of 20 windows; lo/hi = middle 95% of the subsets (a spread, not a CI).
+# Seeded per cell, so the shared AI baseline gets the same value in every arm.
+vendi_cell <- function(idx, Z = Z_grid, n_sub = 20, n_draws = 100) {
+  set.seed(42)
+  S <- tcrossprod(Z[idx, , drop = FALSE])
+  v <- replicate(n_draws, { s <- sample.int(nrow(S), n_sub); vendi_from_sim(S[s, s]) })
+  tibble(value = mean(v), lo = unname(quantile(v, .025)), hi = unname(quantile(v, .975)))
+}
+
+vendi_cells <- grid_meta %>%
+  group_by(arm, kind, k, l, p) %>%
+  summarise(vendi_cell(row, Z = Z_grid), n = n(), .groups = "drop")
+
+gemini_cells <- grid_meta %>%
+  group_by(arm, kind, k, l, p) %>%
+  summarise(vendi_cell(row, Z = Z_gemini), n = n(), .groups = "drop")
+
+# Gemma: each target window's mean share over its contexts, then the cell mean +/- 95% CI over target windows.
+# Contexts come from any writer (same_writer marks pairs by the same model), in the transplant and AA cells alike.
+gemma_cells <- xstory_grid %>%
+  group_by(arm, kind, k, l, p, window_id) %>%
+  summarise(share = mean(share), .groups = "drop") %>%
+  group_by(arm, kind, k, l, p) %>%
+  summarise(value = mean(share), se = sd(share) / sqrt(n()), n = n(), .groups = "drop") %>%
+  mutate(lo = value - 1.96 * se, hi = value + 1.96 * se) %>%
+  select(-se)
+
+cells <- bind_rows(gemini = gemini_cells, gemma = gemma_cells, vendi = vendi_cells, .id = "measure")
+aa    <- cells %>% filter(kind == "k0pos") %>% select(measure, arm, p, aa = value)
+```
+
+# 1. Each amount of human text along the lag
+
+The region where every cut reaches every lag: HHT cuts 1–8, HAT odd cuts 1–9 and AHT even cuts 2–10 (1–5 human contributions). One line per band of human contributions (1–2, 3–5, 6–8); each cut in a band counts once. Each value is the distance from the AI baseline at the same contributions, so 0 is AA, and above 0 means more distinct than AA: more varied (Vendi), or less alike (Gemma: AA's share minus the cell's). The dotted line is lag 7, the row fixed on 18 Nov to test whether the effect lasts (AHT's region stops at lag 6).
+
+```{r, region}
+region <- tibble(arm = arms, k = list(1:8, c(1, 3, 5, 7, 9), c(2, 4, 6, 8, 10))) %>% unnest(k)
+
+cuts <- grid_meta %>%
+  filter(kind == "transplant") %>%
+  group_by(arm, k) %>%
+  summarise(h = first(h), lmax = max(l), .groups = "drop") %>%
+  semi_join(region, by = c("arm", "k")) %>%
+  group_by(arm) %>%
+  mutate(lag_max = min(lmax)) %>%
+  ungroup() %>%
+  mutate(band = cut(h, c(0, 2, 5, 8), labels = c("1-2", "3-5", "6-8")))
+
+cuts %>% distinct(arm, lag_max)
+```
+
+```{r, rq4-excess}
+excess <- cuts %>%
+  mutate(l = map(lag_max, seq_len)) %>%
+  unnest(l) %>%
+  mutate(p = k + l) %>%
+  crossing(measure = names(measures)) %>%
+  left_join(cells %>% filter(kind == "transplant") %>% select(measure, arm, k, l, transplant = value),
+            by = c("measure", "arm", "k", "l")) %>%
+  left_join(cells %>% filter(kind == "original") %>% select(measure, arm, p, original = value),
+            by = c("measure", "arm", "p")) %>%
+  left_join(aa, by = c("measure", "arm", "p")) %>%
+  pivot_longer(c(transplant, original), names_to = "kind", values_to = "value") %>%
+  filter(!is.na(value)) %>%
+  mutate(excess = if_else(measure == "gemma", aa - value, value - aa)) %>%   # above 0 = more distinct than AA
+  group_by(measure, arm, band, kind, l) %>%
+  summarise(excess = mean(excess), n_cuts = n(), .groups = "drop") %>%
+  mutate(arm = factor(arm, arms), kind = factor(kinds[kind], kinds))
+
+plot_excess <- function(m, title, y) {
+  ggplot(filter(excess, measure == m), aes(l, excess, color = band, linetype = kind)) +
+    geom_hline(yintercept = 0, color = "grey40") +
+    geom_vline(xintercept = 7, linetype = "dotted", color = "grey60") +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 1.5) +
+    facet_wrap(~ arm) +
+    scale_x_continuous(breaks = 1:8) +
+    scale_color_brewer(palette = "Set1") +
+    labs(title = title, x = "Lag l (window = contributions k + l to k + l + 4)", y = y,
+         color = "Human contributions", linetype = NULL) +
+    theme_minimal() +
+    theme(legend.position = "bottom")
+}
+
+p_rq4_gemini <- plot_excess("gemini", "RQ4: Gemini-001 Vendi above the AI baseline, along the lag",
+                            "Vendi minus AA's at the same contributions")
+p_rq4_gemma <- plot_excess("gemma", "RQ4: Gemma content share below the AI baseline, along the lag",
+                           "AA's share minus the cell's at the same contributions")
+p_rq4_vendi <- plot_excess("vendi", "RQ4 (supporting): QZhou Vendi above the AI baseline, along the lag",
+                           "Vendi minus AA's at the same contributions")
+print(p_rq4_gemini)
+print(p_rq4_gemma)
+print(p_rq4_vendi)
+ggsave(file.path(fig_dir, "rq4_content_excess_gemini.png"), plot = p_rq4_gemini, width = 10, height = 4.5, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "rq4_content_excess_gemma.png"),  plot = p_rq4_gemma,  width = 10, height = 4.5, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "rq4_content_excess_qzhou_supporting.png"), plot = p_rq4_vendi, width = 10, height = 4.5, dpi = 300, bg = "white")
+```
+
+**Test (fixed 18 Nov: lag × amount of human text, read at lag 7).** Gemma pairs in the region; each pair's excess is AA's mean share at the same contributions minus the pair's share (above 0 = less alike than AA). Lag is centred at 7 (AHT: 6, its last lag in the region) and human contributions at 1, so the intercept is the excess at lag 7 after one human contribution. `lag x human contributions` above 0 means more human text slows the fading.
+
+```{r, rq4-tests-region}
+# Wald 95% CIs and Satterthwaite p-values for the listed fixed effects
+fx <- function(m, terms) {
+  s <- coef(summary(m)); ci <- confint(m, parm = terms, method = "Wald")
+  tibble(term = terms, est = s[terms, "Estimate"], lo = ci[terms, 1], hi = ci[terms, 2], p = s[terms, "Pr(>|t|)"])
+}
+# Crossed random intercepts: target and context story, and their sources (the human opening; an AA story is its own
+# source, so for AA rows the two terms coincide and lme4 may report a singular fit; the estimates do not change
+# with the optimizer)
+re   <- "(1 | story_id) + (1 | ctx_story) + (1 | source_target) + (1 | source_context)"
+ctrl <- lmerControl(optimizer = "bobyqa", calc.derivs = FALSE)
+pairs_grid <- read_data("xstory_pairs_grid") %>% filter(measure %in% c("content", "texture")) %>% per_arm()
+
+D <- pairs_grid %>%
+  filter(kind == "transplant") %>%
+  inner_join(cuts %>% select(arm, k, lag_max), by = c("arm", "k")) %>%
+  filter(l <= lag_max) %>%
+  left_join(pairs_grid %>%
+              filter(kind == "k0pos") %>%
+              group_by(measure, arm, p, window_id) %>%
+              summarise(s = mean(share), .groups = "drop") %>%
+              group_by(measure, arm, p) %>%
+              summarise(aa = mean(s), .groups = "drop"),
+            by = c("measure", "arm", "p")) %>%
+  mutate(excess = aa - share, lagL = l - pmin(7, lag_max), h1 = h - 1)
+
+rq4_tests_region <- D %>%
+  group_by(measure, arm) %>%
+  group_modify(function(d, key) {
+    fit <- lmer(as.formula(paste("excess ~ lagL * h1 +", re)), d, control = ctrl)
+    fx(fit, c("(Intercept)", "lagL", "h1", "lagL:h1")) %>%
+      mutate(term = c("excess at lag 7, one human contribution", "per lag", "per human contribution",
+                      "lag x human contributions"))
+  }) %>%
+  ungroup()
+
+rq4_tests_region %>% mutate(across(est:hi, ~ signif(.x, 3)), p = signif(p, 2))
+```
+
+**Check: lag or position?** Each cut's raw Vendi, over its whole lag range, plotted against the lag and against the position in the story. If the curves line up on the lag, the fading counts from the human turn; if they line up on the position, the story's arc drives it.
+
+```{r, rq4-check}
+check <- cells %>%
+  filter(measure == "gemini", kind == "transplant") %>%
+  select(arm, k, l, p, value) %>%
+  pivot_longer(c(l, p), names_to = "axis", values_to = "x") %>%
+  mutate(arm = factor(arm, arms), axis = recode(axis, l = "Lag", p = "Position in the story (first contribution)"))
+
+p_rq4_check <- ggplot(check, aes(x, value, color = k, group = k)) +
+  geom_line(linewidth = 0.6) +
+  geom_point(size = 1) +
+  facet_grid(arm ~ axis, scales = "free_x") +
+  scale_color_viridis_c(option = "D", end = 0.9) +
+  labs(title = "RQ4 check: transplant Gemini-001 Vendi per cut, against lag and against position",
+       x = NULL, y = "Gemini-001 Vendi", color = "Cut k") +
+  theme_minimal()
+
+print(p_rq4_check)
+ggsave(file.path(fig_dir, "rq4_content_check_lag_vs_pos.png"), plot = p_rq4_check, width = 9, height = 7, dpi = 300, bg = "white")
+```
+
+**φ by lag.** φ − φ_mis: how much more of the window its own human opening explains than another source's opening. 0 means the opening no longer matters. There is no AI baseline here, since AA stories have no opening. The original is the human continuation of the same opening.
+
+```{r, rq4-phi-window}
+phi_excess <- phi_win %>%
+  inner_join(cuts %>% select(arm, k, band, lag_max), by = c("arm", "k")) %>%
+  filter(l <= lag_max) %>%
+  group_by(arm, band, kind, k, l) %>%
+  summarise(phi = mean(phi - phi_mis), .groups = "drop") %>%
+  group_by(arm, band, kind, l) %>%
+  summarise(phi = mean(phi), .groups = "drop") %>%
+  mutate(arm = factor(arm, arms), kind = factor(kinds[kind], kinds))
+
+p_rq4_phi_win <- ggplot(phi_excess, aes(l, phi, color = band, linetype = kind)) +
+  geom_hline(yintercept = 0, color = "grey40") +
+  geom_vline(xintercept = 7, linetype = "dotted", color = "grey60") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 1.5) +
+  facet_wrap(~ arm) +
+  scale_x_continuous(breaks = 1:8) +
+  scale_color_brewer(palette = "Set1") +
+  labs(title = "RQ4: own-opening phi - phi_mis along the lag, by amount of human text (windows)",
+       x = "Lag l", y = "Mean phi - phi_mis", color = "Human contributions", linetype = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(p_rq4_phi_win)
+ggsave(file.path(fig_dir, "rq4_content_phi_windows.png"), plot = p_rq4_phi_win, width = 10, height = 4.5, dpi = 300, bg = "white")
+```
+
+At turn level the region reaches further: every cut in it has model turns up to lag 20 − k of its last cut.
+
+```{r, rq4-phi-turns}
+phi_turn_excess <- phi_turns %>%
+  inner_join(cuts %>% select(arm, k, band), by = c("arm", "k")) %>%
+  group_by(arm) %>%
+  filter(lag <= min(tapply(lag, k, max))) %>%
+  group_by(arm, band, k, lag) %>%
+  summarise(phi = mean(phi - phi_mis), .groups = "drop") %>%
+  group_by(arm, band, lag) %>%
+  summarise(phi = mean(phi), .groups = "drop") %>%
+  mutate(arm = factor(arm, arms))
+
+p_rq4_phi_turn <- ggplot(phi_turn_excess, aes(lag, phi, color = band)) +
+  geom_hline(yintercept = 0, color = "grey40") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 1.5) +
+  facet_wrap(~ arm) +
+  scale_x_continuous(breaks = seq(1, 13, 2)) +
+  scale_color_brewer(palette = "Set1") +
+  labs(title = "RQ4: own-opening phi - phi_mis per model turn, by amount of human text",
+       x = "Lag (model turns after the last human contribution)", y = "Mean phi - phi_mis", color = "Human contributions") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(p_rq4_phi_turn)
+ggsave(file.path(fig_dir, "rq4_content_phi_turns.png"), plot = p_rq4_phi_turn, width = 10, height = 4.5, dpi = 300, bg = "white")
+```
+
+# 2. One human contribution, to the end of the story
+
+HHT and HAT cut after the first contribution (k = 1); AHT after the human's first reply to the model's opening (k = 2). Each holds one human contribution, and the model writes the rest of the story. Lag and position move together here (position = lag + 1, AHT lag + 2), so the AI baseline at the same contributions carries whatever the story's arc does. If the transplant line meets the AI baseline, the human contribution has worn off. The original stops where the source stories end (HA at position 15, AH at 14).
+
+```{r, single}
+single <- tibble(arm = arms, cut = c(1, 1, 2))
+
+# Excess over position-matched AA baseline (k0pos): above 0 = more diverse than AA for both Vendi and Gemma
+single_excess <- bind_rows(
+  cells %>% filter(kind == "transplant") %>% inner_join(single, by = c("arm", "k" = "cut")) %>% mutate(cut = k),
+  cells %>% filter(kind == "original")   %>% inner_join(single, by = "arm") %>% mutate(l = p - cut) %>% filter(l >= 1)
+) %>%
+  left_join(aa, by = c("measure", "arm", "p")) %>%
+  mutate(
+    excess = if_else(measure == "gemma", aa - value, value - aa),
+    ex_lo  = if_else(measure == "gemma", aa - hi, lo - aa),
+    ex_hi  = if_else(measure == "gemma", aa - lo, hi - aa),
+    arm    = factor(arm, arms),
+    kind   = factor(kinds[kind], kinds)
+  )
+
+plot_single <- function(m, title, y) {
+  ggplot(filter(single_excess, measure == m), aes(l, excess, color = kind, fill = kind, linetype = kind)) +
+    geom_hline(yintercept = 0, linetype = "dotted", color = "grey40") +
+    geom_ribbon(aes(ymin = ex_lo, ymax = ex_hi), alpha = 0.12, color = NA) +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 1.5) +
+    facet_wrap(~ arm) +
+    scale_x_continuous(breaks = seq(1, 15, 2)) +
+    scale_color_brewer(palette = "Set1") +
+    scale_fill_brewer(palette = "Set1") +
+    scale_linetype_manual(values = c("solid", "dashed")) +
+    labs(title = title, x = "Lag l (window = contributions k + l to k + l + 4)", y = y,
+         color = NULL, fill = NULL, linetype = NULL) +
+    theme_minimal() +
+    theme(legend.position = "bottom")
+}
+
+p_single_gemini <- plot_single("gemini", "RQ4: Gemini-001 Vendi above AI baseline after one human contribution",
+                               "Vendi minus AA's (95% interval; 0 = AA)")
+p_single_gemma <- plot_single("gemma", "RQ4: Gemma content diversity above AI baseline after one human contribution",
+                              "AA's share minus cell's (95% CI; 0 = AA)")
+p_single_vendi <- plot_single("vendi", "RQ4 (supporting): QZhou Vendi above AI baseline after one human contribution",
+                              "Vendi minus AA's (95% interval; 0 = AA)")
+print(p_single_gemini)
+print(p_single_gemma)
+print(p_single_vendi)
+ggsave(file.path(fig_dir, "rq4_content_single_gemini.png"), plot = p_single_gemini, width = 10, height = 4.5, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "rq4_content_single_gemma.png"),  plot = p_single_gemma,  width = 10, height = 4.5, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "rq4_content_single_qzhou_supporting.png"), plot = p_single_vendi, width = 10, height = 4.5, dpi = 300, bg = "white")
+```
+
+```{r, single-phi}
+single_phi_win <- phi_win %>%
+  inner_join(single, by = c("arm", "k" = "cut")) %>%
+  mutate(d = phi - phi_mis) %>%
+  group_by(arm, kind, l) %>%
+  summarise(phi = mean(d), se = sd(d) / sqrt(n()), .groups = "drop") %>%
+  mutate(arm = factor(arm, arms), kind = factor(kinds[kind], kinds))
+
+p_single_phi_win <- ggplot(single_phi_win, aes(l, phi, color = kind, fill = kind)) +
+  geom_hline(yintercept = 0, color = "grey40") +
+  geom_ribbon(aes(ymin = phi - se, ymax = phi + se), alpha = 0.12, color = NA) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 1.5) +
+  facet_wrap(~ arm) +
+  scale_x_continuous(breaks = seq(1, 15, 2)) +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  labs(title = "RQ4: own-opening phi - phi_mis after one human contribution (windows)",
+       x = "Lag l", y = "Mean phi - phi_mis (+/- 1 SE)", color = NULL, fill = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(p_single_phi_win)
+ggsave(file.path(fig_dir, "rq4_content_single_phi_windows.png"), plot = p_single_phi_win, width = 10, height = 4.5, dpi = 300, bg = "white")
+
+single_phi_turn <- phi_turns %>%
+  inner_join(single, by = c("arm", "k" = "cut")) %>%
+  mutate(d = phi - phi_mis) %>%
+  group_by(arm, lag) %>%
+  summarise(phi = mean(d), se = sd(d) / sqrt(n()), .groups = "drop") %>%
+  mutate(arm = factor(arm, arms))
+
+p_single_phi_turn <- ggplot(single_phi_turn, aes(lag, phi, color = arm, fill = arm)) +
+  geom_hline(yintercept = 0, color = "grey40") +
+  geom_ribbon(aes(ymin = phi - se, ymax = phi + se), alpha = 0.12, color = NA) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 1.5) +
+  scale_x_continuous(breaks = seq(1, 19, 2)) +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  labs(title = "RQ4: own-opening phi - phi_mis per model turn after one human contribution",
+       x = "Lag (model turns after the human contribution)", y = "Mean phi - phi_mis (+/- 1 SE)", color = NULL, fill = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(p_single_phi_turn)
+ggsave(file.path(fig_dir, "rq4_content_single_phi_turns.png"), plot = p_single_phi_turn, width = 8, height = 5, dpi = 300, bg = "white")
+```
+
+**Test.** Gemma pairs after one human contribution: the transplant, and the AI baseline and the original at the same contributions, AI baseline as reference. The gap is the transplant's share minus AA's (below 0 = less alike than AA), at lag 1, its change per lag, and at the last lag (the same model with lag centred there).
+
+```{r, rq4-tests-single}
+C <- bind_rows(
+  pairs_grid %>% filter(kind == "transplant") %>% inner_join(single, by = c("arm", "k" = "cut")) %>% mutate(lag = l),
+  pairs_grid %>% filter(kind != "transplant") %>% inner_join(single, by = "arm") %>% mutate(lag = p - cut) %>% filter(lag >= 1)
+) %>%
+  mutate(kind = factor(kind, c("k0pos", "transplant", "original")))
+
+rq4_tests_single <- C %>%
+  group_by(measure, arm) %>%
+  group_modify(function(d, key) {
+    last <- max(d$lag[d$kind == "transplant"])
+    f1 <- lmer(as.formula(paste("share ~ kind * I(lag - 1) +", re)), d, control = ctrl)
+    fL <- lmer(as.formula(paste("share ~ kind * I(lag -", last, ") +", re)), d, control = ctrl)
+    bind_rows(fx(f1, c("kindtransplant", "kindtransplant:I(lag - 1)")) %>% mutate(term = c("gap at lag 1", "gap change per lag")),
+              fx(fL, "kindtransplant") %>% mutate(term = paste("gap at lag", last)))
+  }) %>%
+  ungroup()
+
+rq4_tests_single %>% mutate(across(est:hi, ~ signif(.x, 3)), p = signif(p, 2))
+```

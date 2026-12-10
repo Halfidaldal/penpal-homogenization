@@ -1,0 +1,598 @@
+# Loading metric data for original conditions
+
+```{r}
+if (!requireNamespace("pacman", quietly = TRUE)) install.packages("pacman")
+pacman::p_load(tidyverse, readr, here, lmerTest, gridExtra, ggpubr, emmeans, rstatix, ggsci, pROC, data.table, ggplot2, uwot, dbscan)
+
+fig_dir <- here::here("figures")
+dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
+```
+
+```{r}
+# Load story metadata and full-story Gemini-001 embeddings for the 5 RQ1 conditions.
+# Main embedding model: gemini-embedding-001 (QZhou kept as supporting below).
+# Why: Embeddings are stored separately from metadata, so we filter stories first
+# and align metadata rows to the exact row order of the embedding matrix.
+source(here::here("R/data.R"))
+stories <- read_data("stories")
+ids <- stories$story_id[stories$cond %in% c("HH", "HA", "AH", "AA-same", "AA-cross")]
+qzhou_emb <- read_emb("gemini_story", story_id %in% ids)
+meta <- stories[match(rownames(qzhou_emb), stories$story_id), ]
+
+# Split the embedding matrix into a list of matrices (one per condition) for Vendi
+emb_by_cond <- split.data.frame(qzhou_emb, meta$cond)
+# Smallest condition sample size, used to equalize sample size in subsampled Vendi
+n_min <- min(lengths(lapply(emb_by_cond, rownames)))
+```
+
+```{r, Vendi}
+vendi_score <- function(X) {
+  # 1. L2-normalize rows
+  X <- X / sqrt(rowSums(X^2))
+  
+  # 2. Normalized cosine similarity kernel (n x n)
+  K <- tcrossprod(X) / nrow(X)
+  
+  # 3. Eigenvalues of symmetric matrix (drop numerical zeros)
+  ev <- eigen(K, symmetric = TRUE, only.values = TRUE)$values
+  ev <- ev[ev > 1e-12]
+  
+  # 4. exp(Shannon entropy)
+  exp(-sum(ev * log(ev)))
+}
+
+# Compute raw (un-subsampled) Vendi per condition.
+# Caution: raw Vendi scales with sample size n, so unequal n makes conditions hard to compare.
+sapply(emb_by_cond, vendi_score)
+
+# Subsample larger conditions down to n_min 1,000 times.
+# Why: Equalizes sample size across conditions and gives a 95% interval.
+set.seed(42)
+vendi_summary <- imap_dfr(emb_by_cond, function(X, cond_name) {
+  if (nrow(X) == n_min) {
+    scores <- vendi_score(X)
+  } else {
+    scores <- replicate(1000, vendi_score(X[sample(nrow(X), n_min), ]))
+  }
+  tibble(
+    cond = cond_name,
+    n = nrow(X),
+    vendi_mean = mean(scores),
+    vendi_low  = quantile(scores, 0.025),
+    vendi_high = quantile(scores, 0.975)
+  )
+})
+
+vendi_summary
+
+# Precompute cosine similarity matrix once for fast n = 20 permutation tests.
+# Why: Avoids re-normalizing and multiplying 3,584-dim vectors inside every permutation.
+Z_vendi <- qzhou_emb / sqrt(rowSums(qzhou_emb^2))
+S_full <- tcrossprod(Z_vendi)
+
+# Compute Vendi directly from an n x n cosine similarity submatrix S_sub
+vendi_from_sim <- function(S_sub) {
+  K <- S_sub / nrow(S_sub)
+  ev <- eigen(K, symmetric = TRUE, only.values = TRUE)$values
+  ev <- ev[ev > 1e-12]
+  exp(-sum(ev * log(ev)))
+}
+
+# Mean Vendi difference (A - B) across n_draws random subsamples of size n_sub = 20.
+# Why: n = 20 puts all conditions (even smaller HH/AH) on the same 1..20 scale with resampling CIs.
+vendi_diff_n <- function(S, idx_a, idx_b, n_sub = 20, n_draws = 50) {
+  mean(replicate(n_draws, {
+    ia <- sample(idx_a, n_sub)
+    ib <- sample(idx_b, n_sub)
+    vendi_from_sim(S[ia, ia]) - vendi_from_sim(S[ib, ib])
+  }))
+}
+
+# Story-level permutation test for Vendi difference at n = 20.
+# Why: Pools stories from A and B, shuffles condition labels across stories n_perm times,
+# and checks how often random labelings produce a |diff| >= |observed|.
+vendi_perm_test <- function(S, idx_a, idx_b, n_sub = 20, n_perm = 1000, n_draws = 50) {
+  obs <- vendi_diff_n(S, idx_a, idx_b, n_sub = n_sub, n_draws = 200)
+  pool <- c(idx_a, idx_b)
+  na <- length(idx_a)
+
+  perm_diffs <- replicate(n_perm, {
+    shuffled <- sample(pool)
+    vendi_diff_n(S, shuffled[seq_len(na)], shuffled[-seq_len(na)], n_sub = n_sub, n_draws = n_draws)
+  })
+
+  p_val <- (1 + sum(abs(perm_diffs) >= abs(obs))) / (n_perm + 1)
+  c(diff = obs, p = p_val)
+}
+
+idx_by_cond <- split(seq_len(nrow(qzhou_emb)), meta$cond)
+
+set.seed(46)
+vendi_perm_summary <- imap_dfr(list(
+  "HH - HA"       = list(idx_by_cond$HH, idx_by_cond$HA),
+  "HH - AH"       = list(idx_by_cond$HH, idx_by_cond$AH),
+  "HH - AA-same"  = list(idx_by_cond$HH, idx_by_cond[["AA-same"]]),
+  "HH - AA-cross" = list(idx_by_cond$HH, idx_by_cond[["AA-cross"]]),
+  "HA - AA-same"  = list(idx_by_cond$HA, idx_by_cond[["AA-same"]])
+), function(idx, name) {
+  res <- vendi_perm_test(S_full, idx[[1]], idx[[2]], n_sub = 20, n_perm = 1000, n_draws = 50)
+  tibble(pair = name, vendi_diff_n20 = res["diff"], p = res["p"])
+})
+
+vendi_perm_summary
+```
+
+```{r, gemma}
+# Load story-level Gemma-4-31B cross-story predictability pairs.
+# Filter to measure == "content" and the 5 non-overlapping natural pools
+# (excluding combined "HA+AH" or "AAx-*" splits so stories aren't double-counted).
+gemma <- read_data("xstory_pairs_natural")
+gemma_content <- gemma |>
+  filter(measure == "content", pool %in% c("HH", "HA", "AH", "AA-same", "AA-cross")) %>%
+  mutate(pool = factor(pool, levels = c("HH", "HA", "AH", "AA-same", "AA-cross")))
+
+# Crossed random intercepts (1 | story_id) + (1 | ctx_story) account for the fact
+# that each story appears repeatedly as both target and context across pairs.
+# HH is the reference level, so positive estimates = higher homogenization than HH.
+m_gain  <- lmer(gain ~ pool + (1 | story_id) + (1 | ctx_story), data = gemma_content)         # raw bits gained
+m_adj   <- lmer(gain ~ pool + s_bos + (1 | story_id) + (1 | ctx_story), data = gemma_content) # bits gained controlling for baseline surprisal
+m_share <- lmer(share ~ pool + (1 | story_id) + (1 | ctx_story), data = gemma_content)        # proportion of baseline surprisal reduced (gain / s_bos)
+
+summary(m_gain)
+summary(m_adj)
+summary(m_share)
+```
+
+```{r, plot-gemma}
+# Ensure pool is ordered from human baseline (HH) to AI-AI conditions
+gemma_content <- gemma_content %>%
+  mutate(pool = factor(pool, levels = c("HH", "HA", "AH", "AA-same", "AA-cross")))
+
+# Plot distribution (violin) + condition means (points/line) +/- SE of Gemma share.
+# Note: aes(group = 1) on geom = "line" tells ggplot to connect means across conditions
+# rather than trying to draw a 1-point line inside each condition.
+p1 <- ggplot(gemma_content, aes(x = pool, y = share, color = pool)) +
+  geom_violin(alpha = 0.3) +
+  stat_summary(aes(group = 1), fun = mean, geom = "line", linewidth = 1, color = "grey40") +
+  stat_summary(fun = mean, geom = "point", size = 5, aes(fill = pool)) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2) +
+  scale_y_reverse() +
+  scale_fill_brewer(palette = "Set1") +
+  scale_color_brewer(palette = "Set1") +
+  labs(
+    title = "Information Sharing over Conditions",
+    x = "Condition",
+    y = "Share (reversed: higher = more diverse)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+# Print and save the plot
+print(p1)
+ggsave(file.path(fig_dir, "rq1_content_gemma_share.png"), plot = p1, width = 7, height = 5, dpi = 300, bg = "white")
+```
+
+```{r, MMD}
+# Build the Gaussian (RBF) kernel matrix ONCE across all stories.
+# Why: L2-normalizing lets us compute squared Euclidean distance as 2 - 2*cosine.
+# Fixing the kernel width (bw = median distance) once on the pooled data ensures
+# every pairwise MMD^2 comparison is measured on the exact same scale.
+Z <- qzhou_emb / sqrt(rowSums(qzhou_emb^2))
+D2 <- 2 - 2 * tcrossprod(Z)
+D2[D2 < 0] <- 0                          # clamp tiny negative float errors without dropping matrix dims
+bw <- median(D2[upper.tri(D2)])          # fixed kernel width across all stories
+K_full <- exp(-D2 / bw)                  # shared Gaussian kernel for all pairs
+
+
+# Unbiased MMD^2 permutation test comparing two conditions' embedding distributions.
+# Why: Tests whether two conditions occupy different regions/spreads in embedding space
+# by slicing the precomputed K_full and shuffling condition labels 5,000 times.
+mmd2_perm_test <- function(K, idx_x, idx_y, n_perm = 5000) {
+  nx <- length(idx_x)
+  ny <- length(idx_y)
+  pool <- c(idx_x, idx_y)
+  K_sub <- K[pool, pool]
+  n <- nx + ny
+
+  mmd2_from_idx <- function(ix) {
+    iy <- setdiff(seq_len(n), ix)
+    kxx <- K_sub[ix, ix]; diag(kxx) <- 0
+    kyy <- K_sub[iy, iy]; diag(kyy) <- 0
+    sum(kxx) / (nx * (nx - 1)) + sum(kyy) / (ny * (ny - 1)) - 2 * mean(K_sub[ix, iy])
+  }
+
+  obs <- mmd2_from_idx(seq_len(nx))
+  perm_vals <- replicate(n_perm, mmd2_from_idx(sample.int(n, nx)))
+  p_val <- (1 + sum(perm_vals >= obs)) / (n_perm + 1)
+
+  c(mmd2 = obs, p = p_val)
+}
+
+idx_by_cond <- split(seq_len(nrow(qzhou_emb)), meta$cond)
+
+mmd_summary <- imap_dfr(list(
+  "HH vs HA" = list(idx_by_cond$HH, idx_by_cond$HA),
+  "HH vs AH" = list(idx_by_cond$HH, idx_by_cond$AH),
+  "HH vs AA-same" = list(idx_by_cond$HH, idx_by_cond[["AA-same"]]),
+  "AA-same vs HA" = list(idx_by_cond[["AA-same"]], idx_by_cond$HA),
+  "AA-same vs AH" = list(idx_by_cond[["AA-same"]], idx_by_cond$AH),
+  "AA-same vs AA-cross" = list(idx_by_cond[["AA-same"]], idx_by_cond[["AA-cross"]])
+), function(idx, name) {
+  res <- mmd2_perm_test(K_full, idx[[1]], idx[[2]])
+  tibble(pair = name, mmd2 = res["mmd2"], p = res["p"])
+})
+
+mmd_summary
+```
+
+```{r, umap-hdbscan}
+# 2D UMAP projection of full-story Gemini-001 embeddings (cosine distance) + HDBSCAN clustering.
+# Why: Visualizes both within-condition spread (homogenization) and between-condition
+# separation (matching the MMD distances) in 2D space.
+set.seed(42)
+Z_umap <- qzhou_emb / sqrt(rowSums(qzhou_emb^2))
+umap_coords <- uwot::umap(Z_umap, n_neighbors = 15, min_dist = 0.1, metric = "cosine", n_components = 2)
+
+# HDBSCAN on the 2D UMAP coordinates (cluster 0 = unclustered/noise points)
+hdb <- dbscan::hdbscan(umap_coords, minPts = 10)
+
+umap_df <- tibble(
+  story_id = rownames(qzhou_emb),
+  cond     = factor(meta$cond, levels = c("HH", "HA", "AH", "AA-same", "AA-cross")),
+  UMAP1    = umap_coords[, 1],
+  UMAP2    = umap_coords[, 2],
+  cluster  = factor(ifelse(hdb$cluster == 0, "Noise", paste0("C", hdb$cluster)))
+)
+
+centroids <- umap_df %>%
+  group_by(cond) %>%
+  summarise(UMAP1 = mean(UMAP1), UMAP2 = mean(UMAP2), .groups = "drop")
+
+# Panel 1: Colored by condition with 68% ellipses (spread) and condition centroids (distance)
+p_umap_cond <- ggplot(umap_df, aes(UMAP1, UMAP2, color = cond, fill = cond)) +
+  stat_ellipse(level = 0.68, geom = "polygon", alpha = 0.08, linewidth = 0.6) +
+  geom_point(alpha = 0.7, size = 1.8) +
+  geom_point(data = centroids, shape = 23, size = 4, color = "black", stroke = 1) +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  labs(
+    title = "UMAP of Gemini-001 Story Embeddings by Condition",
+    subtitle = "68% ellipses show within-condition spread; diamonds mark condition centroids",
+    color = "Condition", fill = "Condition"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+
+print(p_umap_cond)
+ggsave(file.path(fig_dir, "rq1_content_gemini_umap.png"), plot = p_umap_cond, width = 7, height = 5.5, dpi = 300, bg = "white")
+
+# Condition x HDBSCAN cluster composition table
+umap_df %>%
+  count(cond, cluster) %>%
+  pivot_wider(names_from = cluster, values_from = n, values_fill = 0)
+```
+
+```{r, load time window}
+# Load window metadata and filter to exchange-aligned RQ1 windows (odd pos|01, 03, ..., 17).
+# Why: Stepping by 2 contributions (1 exchange) keeps every window starting with author_1
+# and ending with author_2, removing the odd/even author-parity zigzag.
+stories_window <- read_data("windows")
+odd_pools <- sprintf("pos|%02d", seq(1, 17, by = 2))
+
+pos_windows <- stories_window %>%
+  filter(wtype == "pos", pool %in% odd_pools)
+qzhou_window <- read_emb("gemini_window", window_id %in% pos_windows$window_id)
+# Align window metadata to the exact row order of qzhou_window
+pos_meta <- pos_windows[match(rownames(qzhou_window), pos_windows$window_id), ]
+```
+
+```{r, plot curves}
+# Precompute cosine similarity matrix once across all selected pos windows
+Z_win <- qzhou_window / sqrt(rowSums(qzhou_window^2))
+S_win <- tcrossprod(Z_win)
+
+# Draw 500 story-order permutations per condition once, then reuse them across all windows.
+# Why: Matching the subsamples across windows removes random Monte Carlo jitter between
+# adjacent points while still equalizing group sizes at n = 20.
+set.seed(42)
+cond_levels <- c("HH", "HA", "AH", "AA-same", "AA-cross")
+odd_labels <- paste0(seq(1, 17, by = 2), "-", seq(4, 20, by = 2))
+
+window_vendi <- imap_dfr(cond_levels, function(cond_name, .) {
+  cond_rows <- which(pos_meta$kind == cond_name)
+  cond_stories <- unique(pos_meta$story_id[cond_rows])
+  story_perms <- replicate(500, sample(cond_stories), simplify = FALSE)
+
+  pools_present <- intersect(odd_pools, unique(pos_meta$pool[cond_rows]))
+  map_dfr(pools_present, function(pool_name) {
+    win_rows <- cond_rows[pos_meta$pool[cond_rows] == pool_name]
+    row_by_story <- setNames(win_rows, pos_meta$story_id[win_rows])
+
+    scores <- vapply(story_perms, function(perm) {
+      chosen <- perm[perm %in% names(row_by_story)][1:20]
+      idx <- unname(row_by_story[chosen])
+      vendi_from_sim(S_win[idx, idx])
+    }, numeric(1))
+
+    tibble(
+      cond = cond_name,
+      window = pool_name,
+      n = length(win_rows),
+      vendi_mean = mean(scores),
+      vendi_low  = quantile(scores, 0.025),
+      vendi_high = quantile(scores, 0.975)
+    )
+  })
+}) %>%
+  mutate(
+    window = factor(window, levels = odd_pools, labels = odd_labels),
+    cond = factor(cond, levels = cond_levels)
+  )
+
+# Plot Vendi trajectories across exchange-aligned 4-contribution windows (1-4, 3-6, ..., 17-20)
+p_win <- ggplot(window_vendi, aes(x = window, y = vendi_mean, color = cond, group = cond)) +
+  geom_ribbon(aes(ymin = vendi_low, ymax = vendi_high, fill = cond), alpha = 0.15, color = NA) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  labs(
+    title = "Gemini-001 Vendi Score Across Story Position (n = 20, Step = 2)",
+    x = "Contribution window",
+    y = "Vendi score (95% CI)",
+    color = "Condition",
+    fill = "Condition"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+print(p_win)
+ggsave(file.path(fig_dir, "rq1_content_gemini_window_vendi.png"), plot = p_win, width = 8, height = 5, dpi = 300, bg = "white")
+```
+
+```{r, gemma-curves}
+# Load contribution-level Gemma cross-story predictability scores
+gemma_window <- read_data("xstory_contrib_natural")
+
+# Step 1: Filter to content measure and the 5 non-overlapping conditions,
+# then average across the 6 context stories per (pool, story_id, contribution)
+# so each target story contributes equally and SEs are computed at the story level.
+story_contrib <- gemma_window %>%
+  filter(measure == "content", pool %in% c("HH", "HA", "AH", "AA-same", "AA-cross"), contribution<=10) %>%
+  mutate(pool = factor(pool, levels = c("HH", "HA", "AH", "AA-same", "AA-cross"))) %>%
+  group_by(pool, story_id, contribution) %>%
+  summarise(share = mean(share), .groups = "drop")
+
+# Step 2: Slide a 4-contribution window (1-4, 2-5, ..., 17-20) across the story.
+# filter(n() == 4) keeps only complete 4-contribution windows (so AH stops at 14-17
+# and HA stops at 15-18, while HH/AA-same/AA-cross run to 17-20).
+gemma_sliding <- map_dfr(1:17, function(w_start) {
+  story_contrib %>%
+    filter(contribution >= w_start, contribution <= w_start + 3) %>%
+    group_by(pool, story_id) %>%
+    filter(n() == 4) %>%
+    summarise(story_share = mean(share), .groups = "drop_last") %>%
+    summarise(
+      w_start = w_start,
+      window = paste0(w_start, "-", w_start + 3),
+      n_stories = n(),
+      share_mean = mean(story_share),
+      share_se = sd(story_share) / sqrt(n()),
+      .groups = "drop"
+    )
+}) %>%
+  mutate(window = factor(window, levels = paste0(1:17, "-", 4:20)))
+
+# Step 3: Plot mean Gemma share (+/- 1 SE ribbon) across the sliding 4-contribution windows.
+# Higher share = higher cross-story predictability (more homogenization).
+p_win_gemma <- ggplot(gemma_sliding, aes(x = window, y = share_mean, color = pool, group = pool)) +
+  geom_ribbon(
+    aes(ymin = share_mean - 1.96 * share_se, ymax = share_mean + 1.96 * share_se, fill = pool),
+    alpha = 0.15, color = NA
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_y_reverse() +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  labs(
+    title = "Gemma Content Share Across Story Position (Sliding Window = 4)",
+    x = "Contribution window",
+    y = "Mean share (95% CI; reversed: higher = more diverse)",
+    color = "Condition",
+    fill = "Condition"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+print(p_win_gemma)
+ggsave(file.path(fig_dir, "rq1_content_gemma_window_share.png"), plot = p_win_gemma, width = 8, height = 5, dpi = 300, bg = "white")
+```
+
+```{r, rq1-diff-from-aa}
+# Subtract AA-same at each window so position drift cancels out in both metrics
+# (above 0 = more diverse than AA-same for both Vendi and Gemma)
+vendi_vs_aa <- window_vendi %>%
+  select(cond, window, val = vendi_mean) %>%
+  left_join(
+    window_vendi %>% filter(cond == "AA-same") %>% select(window, aa = vendi_mean),
+    by = "window"
+  ) %>%
+  filter(cond != "AA-same") %>%
+  mutate(excess = val - aa, measure = "Gemini-001 Vendi (cond - AA-same)")
+
+gemma_vs_aa <- gemma_sliding %>%
+  select(cond = pool, window, val = share_mean) %>%
+  left_join(
+    gemma_sliding %>% filter(pool == "AA-same") %>% select(window, aa = share_mean),
+    by = "window"
+  ) %>%
+  filter(cond != "AA-same") %>%
+  mutate(excess = aa - val, measure = "Gemma Content (AA-same - cond)")
+
+rq1_excess <- bind_rows(vendi_vs_aa, gemma_vs_aa) %>%
+  mutate(
+    cond = factor(cond, levels = c("HH", "HA", "AH", "AA-cross")),
+    window = factor(window, levels = paste0(1:17, "-", 4:20))
+  )
+
+p_rq1_excess <- ggplot(rq1_excess, aes(x = window, y = excess, color = cond, group = cond)) +
+  geom_hline(yintercept = 0, linetype = "dotted", color = "grey40") +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  facet_wrap(~ measure, scales = "free") +
+  scale_color_brewer(palette = "Set1") +
+  labs(
+    title = "RQ1: Diversity Above AA-same Across Story Position (Higher = More Diverse)",
+    x = "Contribution window",
+    y = "Excess diversity over AA-same",
+    color = "Condition"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "bottom")
+
+print(p_rq1_excess)
+ggsave(file.path(fig_dir, "rq1_content_excess_over_aa.png"), plot = p_rq1_excess, width = 10, height = 5, dpi = 300, bg = "white")
+```
+
+```{r, gemma-window-lmer}
+# Formal condition x position interaction test for Gemma content share
+# on the 4 non-overlapping windows (1-4, 5-8, 9-12, 13-16), matching vendi-window-perm.
+# Reference level: HH at window 1-4 (so poolAA-same:window5-8 tests how the AA-same - HH gap changes).
+gemma_non_overlap <- gemma_window %>%
+  filter(
+    measure == "content",
+    pool %in% c("HH", "HA", "AH", "AA-same", "AA-cross"),
+    contribution <= 16
+  ) %>%
+  mutate(
+    pool   = factor(pool, levels = c("HH", "HA", "AH", "AA-same", "AA-cross")),
+    window = cut(contribution, breaks = c(0, 4, 8, 12, 16), labels = c("1-4", "5-8", "9-12", "13-16"))
+  ) %>%
+  group_by(pool, window, story_id, ctx_story) %>%
+  summarise(share = mean(share), gain = mean(gain), s_bos = mean(s_bos), .groups = "drop")
+
+m_gemma_win <- lmer(share ~ pool * window + (1 | story_id) + (1 | ctx_story), data = gemma_non_overlap)
+summary(m_gemma_win)
+
+# Pairwise condition contrasts within each non-overlapping window (vs. HH)
+emmeans(m_gemma_win, trt.vs.ctrl ~ pool | window)
+```
+
+
+# Supporting Embedding Model: QZhou
+
+```{r, qzhou-rq1-supporting}
+# Load full-story QZhou vectors aligned to the exact same story_id order as the main embedding matrix
+qzhou_sup_emb <- read_emb("qzhou_story", story_id %in% ids)[rownames(qzhou_emb), ]
+Z_qz <- qzhou_sup_emb / sqrt(rowSums(qzhou_sup_emb^2))
+S_qz <- tcrossprod(Z_qz)
+
+# 1. Subsampled Vendi at n = 20 per condition (mean + 95% interval over 500 draws)
+set.seed(42)
+qzhou_vendi_summary <- imap_dfr(idx_by_cond, function(idx, cond_name) {
+  scores <- replicate(500, {
+    s <- sample(idx, 20)
+    vendi_from_sim(S_qz[s, s])
+  })
+  tibble(
+    cond = cond_name,
+    n = length(idx),
+    vendi_mean = mean(scores),
+    vendi_low  = quantile(scores, 0.025),
+    vendi_high = quantile(scores, 0.975)
+  )
+})
+qzhou_vendi_summary
+
+# 2. Story-level permutation tests on Vendi difference at n = 20
+set.seed(46)
+qzhou_vendi_perm <- imap_dfr(list(
+  "HH - HA"       = list(idx_by_cond$HH, idx_by_cond$HA),
+  "HH - AH"       = list(idx_by_cond$HH, idx_by_cond$AH),
+  "HH - AA-same"  = list(idx_by_cond$HH, idx_by_cond[["AA-same"]]),
+  "HH - AA-cross" = list(idx_by_cond$HH, idx_by_cond[["AA-cross"]]),
+  "HA - AA-same"  = list(idx_by_cond$HA, idx_by_cond[["AA-same"]])
+), function(idx, name) {
+  res <- vendi_perm_test(S_qz, idx[[1]], idx[[2]], n_sub = 20, n_perm = 1000, n_draws = 50)
+  tibble(pair = name, qzhou_vendi_diff_n20 = res["diff"], p = res["p"])
+})
+qzhou_vendi_perm
+
+# 3. Fixed-width Gaussian MMD^2 on QZhou
+D2_qz <- 2 - 2 * S_qz
+D2_qz[D2_qz < 0] <- 0
+bw_qz <- median(D2_qz[upper.tri(D2_qz)])
+K_qz  <- exp(-D2_qz / bw_qz)
+
+set.seed(42)
+qzhou_mmd_summary <- imap_dfr(list(
+  "HH vs HA"            = list(idx_by_cond$HH, idx_by_cond$HA),
+  "HH vs AH"            = list(idx_by_cond$HH, idx_by_cond$AH),
+  "HH vs AA-same"       = list(idx_by_cond$HH, idx_by_cond[["AA-same"]]),
+  "AA-same vs HA"       = list(idx_by_cond[["AA-same"]], idx_by_cond$HA),
+  "AA-same vs AH"       = list(idx_by_cond[["AA-same"]], idx_by_cond$AH),
+  "AA-same vs AA-cross" = list(idx_by_cond[["AA-same"]], idx_by_cond[["AA-cross"]])
+), function(idx, name) {
+  res <- mmd2_perm_test(K_qz, idx[[1]], idx[[2]])
+  tibble(pair = name, qzhou_mmd2 = res["mmd2"], p = res["p"])
+})
+qzhou_mmd_summary
+
+# 4. Exchange-aligned (step = 2) QZhou Vendi curves across story position
+qzhou_sup_window <- read_emb("qzhou_window", window_id %in% pos_windows$window_id)[rownames(qzhou_window), ]
+Z_qzwin <- qzhou_sup_window / sqrt(rowSums(qzhou_sup_window^2))
+S_qzwin <- tcrossprod(Z_qzwin)
+
+set.seed(42)
+qzhou_window_vendi <- imap_dfr(cond_levels, function(cond_name, .) {
+  cond_rows <- which(pos_meta$kind == cond_name)
+  cond_stories <- unique(pos_meta$story_id[cond_rows])
+  story_perms <- replicate(500, sample(cond_stories), simplify = FALSE)
+
+  pools_present <- intersect(odd_pools, unique(pos_meta$pool[cond_rows]))
+  map_dfr(pools_present, function(pool_name) {
+    win_rows <- cond_rows[pos_meta$pool[cond_rows] == pool_name]
+    row_by_story <- setNames(win_rows, pos_meta$story_id[win_rows])
+
+    scores <- vapply(story_perms, function(perm) {
+      chosen <- perm[perm %in% names(row_by_story)][1:20]
+      idx <- unname(row_by_story[chosen])
+      vendi_from_sim(S_qzwin[idx, idx])
+    }, numeric(1))
+
+    tibble(
+      cond = cond_name,
+      window = pool_name,
+      n = length(win_rows),
+      vendi_mean = mean(scores),
+      vendi_low  = quantile(scores, 0.025),
+      vendi_high = quantile(scores, 0.975)
+    )
+  })
+}) %>%
+  mutate(
+    window = factor(window, levels = odd_pools, labels = odd_labels),
+    cond = factor(cond, levels = cond_levels)
+  )
+
+p_win_qzhou <- ggplot(qzhou_window_vendi, aes(x = window, y = vendi_mean, color = cond, group = cond)) +
+  geom_ribbon(aes(ymin = vendi_low, ymax = vendi_high, fill = cond), alpha = 0.15, color = NA) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  labs(
+    title = "QZhou Vendi Score Across Story Position (Supporting; n = 20, Step = 2)",
+    x = "Contribution window",
+    y = "Vendi score (95% CI)",
+    color = "Condition",
+    fill = "Condition"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+print(p_win_qzhou)
+ggsave(file.path(fig_dir, "rq1_content_qzhou_window_vendi_supporting.png"), plot = p_win_qzhou, width = 8, height = 5, dpi = 300, bg = "white")
+```

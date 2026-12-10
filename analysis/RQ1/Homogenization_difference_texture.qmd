@@ -1,0 +1,115 @@
+---
+title: "RQ1: Masked-Gemma Form/Texture Homogenization Across Conditions"
+format: html
+---
+
+```{r, setup}
+if (!requireNamespace("pacman", quietly = TRUE)) install.packages("pacman")
+pacman::p_load(tidyverse, readr, here, lmerTest, emmeans, ggsci, data.table)
+
+fig_dir <- here::here("figures")
+dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
+```
+
+```{r, load-data}
+source(here::here("R/data.R"))
+
+# Load story-level and contribution-level masked-Gemma texture scores
+cond_levels <- c("HH", "HA", "AH", "AA-same", "AA-cross")
+
+gemma_texture <- read_data("xstory_pairs_natural") %>%
+  filter(measure == "texture", pool %in% cond_levels) %>%
+  mutate(pool = factor(pool, levels = cond_levels))
+
+gemma_texture_contrib <- read_data("xstory_contrib_natural") %>%
+  filter(measure == "texture", pool %in% cond_levels) %>%
+  mutate(pool = factor(pool, levels = cond_levels))
+```
+
+# 1. Mixed Models on Story-Level Texture Homogenization
+
+```{r, gemma-texture-lmer}
+# Crossed random intercepts for target story and context story; HH is the reference baseline
+m_gain  <- lmer(gain ~ pool + (1 | story_id) + (1 | ctx_story), data = gemma_texture)
+m_adj   <- lmer(gain ~ pool + s_bos + (1 | story_id) + (1 | ctx_story), data = gemma_texture)
+m_share <- lmer(share ~ pool + (1 | story_id) + (1 | ctx_story), data = gemma_texture)
+
+summary(m_gain)
+summary(m_adj)
+summary(m_share)
+```
+
+# 2. Story-Level Texture Share Across Conditions
+
+```{r, plot-gemma-texture}
+p_tex <- ggplot(gemma_texture, aes(x = pool, y = share, color = pool)) +
+  geom_violin(alpha = 0.3) +
+  stat_summary(aes(group = 1), fun = mean, geom = "line", linewidth = 1, color = "grey40") +
+  stat_summary(fun = mean, geom = "point", size = 3, aes(fill = pool)) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2) +
+  scale_fill_brewer(palette = "Set1") +
+  scale_color_brewer(palette = "Set1") +
+  labs(
+    title = "Masked-Gemma Form/Texture Share Across Conditions",
+    x = "Condition",
+    y = "Share"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+print(p_tex)
+ggsave(file.path(fig_dir, "rq1_texture_gemma_share.png"), plot = p_tex, width = 7, height = 5, dpi = 300, bg = "white")
+```
+
+# 3. Texture Share Across Story Position (Sliding Window = 4)
+
+```{r, gemma-texture-curves}
+# Average across the 6 context stories per (pool, story_id, contribution) for story-level SEs
+story_contrib <- gemma_texture_contrib %>%
+  group_by(pool, story_id, contribution) %>%
+  summarise(share = mean(share), .groups = "drop")
+
+# Slide a 4-contribution window (1-4, 2-5, ..., 17-20) across the story
+gemma_sliding <- map_dfr(1:17, function(w_start) {
+  story_contrib %>%
+    filter(contribution >= w_start, contribution <= w_start + 3) %>%
+    group_by(pool, story_id) %>%
+    filter(n() == 4) %>%
+    summarise(story_share = mean(share), .groups = "drop_last") %>%
+    summarise(
+      w_start = w_start,
+      window = paste0(w_start, "-", w_start + 3),
+      n_stories = n(),
+      share_mean = mean(story_share),
+      share_se = sd(story_share) / sqrt(n()),
+      .groups = "drop"
+    )
+})
+
+x_breaks <- sort(unique(gemma_sliding$w_start))
+x_labels <- paste0(x_breaks, "-", x_breaks + 3)
+
+p_win_tex <- ggplot(gemma_sliding, aes(x = w_start, y = share_mean, color = pool, group = pool)) +
+  geom_ribbon(
+    aes(ymin = share_mean - 1.96 * share_se, ymax = share_mean + 1.96 * share_se, fill = pool),
+    alpha = 0.15, color = NA
+  ) +
+  geom_smooth(method = "loess", span = 0.5, se = FALSE, linewidth = 1) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = x_breaks, labels = x_labels) +
+  scale_y_reverse() +
+  scale_color_brewer(palette = "Set1") +
+  scale_fill_brewer(palette = "Set1") +
+  labs(
+    title = "Masked-Gemma Texture Share Across Story Position (Sliding Window = 4)",
+    x = "Contribution window",
+    y = "Mean share (95% CI; reversed: higher = more diverse)",
+    color = "Condition",
+    fill = "Condition"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+print(p_win_tex)
+ggsave(file.path(fig_dir, "rq1_texture_gemma_window_share.png"), plot = p_win_tex, width = 8, height = 5, dpi = 300, bg = "white")
+```
